@@ -1,0 +1,6 @@
+cryptography==51.0.1
+pydantic==2.14.4
+fastapi==0.169.0
+uvicorn==0.58.0
+httpx==0.29.0
+pytest==9.2.0
