@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from trustnet.agents import BUILDING_AGENT, Worker, create_cast
+from trustnet.agents import BUILDING_AGENT, Worker, create_cast, replace_keys
 from trustnet.ai_client import Assistant
 from trustnet.attacks import ATTACKS
 from trustnet.building import ROOMS, Building
@@ -49,7 +49,9 @@ class Session:
     def __init__(self, pause: float, assistant: Assistant):
         self.lock = threading.Lock()
         self.store, self.building = Store(), Building()
-        cast = create_cast(self.store)
+        self.owners = {}
+        cast = create_cast(self.store, owners=self.owners)
+        self.keys = {key.agent_id: key for key in cast.values()}
         workers = {i.agent_id: Worker(i, self.store) for i in cast.values()}
         self.network = Network(self.store, self.building, cast[BUILDING_AGENT], workers,
                                self.ask_manager, assistant=assistant, pause=pause)
@@ -221,6 +223,14 @@ def create_app(pause: float = PAUSE_SECONDS, assistant: Assistant | None = None)
                                           f"{agent.label()}", "the manager's choice")
         return {"ok": True}
 
+    @app.post("/api/agent/{agent_id}/replace-key", **post)
+    def new_key(agent_id: str):
+        current = session()
+        if agent_id not in current.owners:
+            raise HTTPException(404, "no such agent")
+        replace_keys(current.store, current.owners[agent_id], current.keys[agent_id])
+        return {"ok": True}
+
     @app.post("/api/leave", **post)
     def leave():
         """Simulate everyone leaving, then finish the job."""
@@ -248,7 +258,7 @@ def create_app(pause: float = PAUSE_SECONDS, assistant: Assistant | None = None)
         if session().network.halted.is_set():
             raise HTTPException(409, "the system is stopped")
         title, run = ATTACKS[name]
-        return {"title": title, "off": asdict(run(False)), "on": asdict(run(True))}
+        return {"title": title, "on": asdict(run(True))}  # the page shows defences on only
 
     @app.post("/api/vouching", **post)
     def vouch_demo():

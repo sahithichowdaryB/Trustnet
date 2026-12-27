@@ -5,7 +5,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 Room = Literal["lobby", "office", "meeting_room", "server_room"]
-Task = Literal["climate", "security"]
+Task = Literal["climate", "server_cooling", "lights", "locks", "alarm"]
 
 
 class Strict(BaseModel):
@@ -44,7 +44,7 @@ class Proposal(Strict):
 class Plan(Strict):
     """The manager's sentence turned into tasks."""
 
-    tasks: list[Task] = Field(min_length=1, max_length=2)
+    tasks: list[Task] = Field(min_length=1, max_length=5)
 
 
 class Review(Strict):

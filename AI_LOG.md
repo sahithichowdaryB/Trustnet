@@ -131,3 +131,31 @@ vouching demo, a rewritten DESIGN.md and a new PAPER.md.
 
 The AI then read the paper's HTML version itself (building example, safety and
 research sections) to write PAPER.md. I still need to read it myself.
+
+After trying the page, I noticed that pressing an attack showed only text. I asked
+for an animation; the AI added one for impersonation and bad work, replaying
+states recorded during the real run.
+
+I then asked for the same for the other attacks; the AI animated fake reviews,
+trust farming, the poisoned note and vouching the same way.
+
+I asked for the attacks on the page to run only with defences on, and to show
+what the impersonation does. The AI removed the defences-off side from the page
+and added the fake message and the checks. The terminal still has --compare.
+
+After reading a vendor article on agent impersonation, I asked for short-lived
+credentials and key replacement. The AI added them, with a "Stolen key" attack
+that shows a stolen key still works for up to 5 minutes.
+
+I asked for the impersonation scene to show the attacker posing as SafeWatch.
+The AI added a disguise, the command flying to the network and a 1-to-4 tracker.
+
+I asked for each agent to do a different task, with no backups. The AI made five
+tasks, one agent each. It warned that a failed task now waits for the manager (in
+the bad-work attack the door stays open) and that discovery looks weaker. The new
+tests also showed a mistake in its change: a refused lock reported the alarm as
+handed to the manager even with someone inside. The AI fixed it.
+
+I then asked whether backups would score better. The AI recommended a second agent
+for the locks only, so that reputation can change who is chosen. I agreed, and it
+added LockBox.

@@ -1,20 +1,19 @@
 """Vouching, shown on separate copies of the simulation.
 
 Run `python -m trustnet.demos`. A trusted agent vouches for a newcomer, who then
-gets a job because the experienced agents are off duty.
+covers the locks while SafeWatch and LockBox are off duty.
 """
 
-from trustnet.agents import SECURITY_SKILLS, BUILDING_AGENT
-from trustnet.attacks import RogueWorker, Run, World, before_and_after
+from trustnet.agents import BUILDING_AGENT
+from trustnet.attacks import RogueWorker, Run, World, before_and_after, film, frame
 from trustnet.messages import create_message
 
 NEWCOMER, SPONSOR = "FreshGuard", "Sentinel"
-OFF_DUTY = ("SafeWatch", "Sentinel", "Watchman")
 
 
 def vouching(good_work: bool) -> Run:
     world, run = World(True), Run(True)
-    newcomer = world.register(NEWCOMER, "Fresh Ltd", sorted(SECURITY_SKILLS))
+    newcomer = world.register(NEWCOMER, "Fresh Ltd", ("locks",))
     sponsor = world.cast[SPONSOR]
     before = world.scores(NEWCOMER, SPONSOR)
 
@@ -24,15 +23,20 @@ def vouching(good_work: bool) -> Run:
                       f"{answer}. {NEWCOMER}: {before[NEWCOMER]:.1f} -> "
                       f"{world.score(NEWCOMER):.1f}"))
 
-    for name in OFF_DUTY:
+    run.frames.append(frame(world, "office", SPONSOR, f"I vouch for {NEWCOMER}.",
+                            f"{NEWCOMER} starts at {world.score(NEWCOMER):.0f}", True,
+                            (NEWCOMER, SPONSOR)))
+
+    for name in ("SafeWatch", "LockBox"):
         world.store.set_stopped(world.cast[name].agent_id, True)
-    run.steps.append(("the experienced security agents are off duty",
+    run.steps.append(("SafeWatch and LockBox, the locks agents, are off duty",
                       "stopped by the operator, so the newcomer gets the job"))
 
     if not good_work:
         world.workers[newcomer.agent_id] = RogueWorker(newcomer, world.store, "office")
     job = world.store.new_job(world.cast[BUILDING_AGENT].agent_id)
-    result = world.network.run_task(job, "security")
+    film(world, "office", run, (NEWCOMER, SPONSOR))
+    result = world.network.run_task(job, "locks")
     world.store.finish_job(job)
     run.steps.append((f"{NEWCOMER} does the job" + ("" if good_work else
                       " but leaves the back door open"),

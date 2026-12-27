@@ -6,12 +6,25 @@ import time
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
-from trustnet.identity import Identity, signature_is_valid
+from trustnet.identity import (CREDENTIAL_SECONDS, Identity, credential_bytes,
+                                signature_is_valid)
 from trustnet.storage import Store
 
 MAX_AGE_SECONDS = 60
 MAX_CLOCK_AHEAD_SECONDS = 5
 MAX_LENGTH = 10_000
+
+
+class Credential(BaseModel):
+    """The owner's signed statement that a short-lived key may sign for an agent."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
+
+    agent: str = Field(max_length=64)
+    key: str = Field(max_length=64)
+    issued: float
+    expires: float
+    signature: str = Field(max_length=128)
 
 
 class Message(BaseModel):
@@ -26,6 +39,7 @@ class Message(BaseModel):
     nonce: str = Field(min_length=16, max_length=64)
     timestamp: float
     signature: str = Field(max_length=128)
+    credential: Credential | None = None
 
 
 class Rejected(Exception):
@@ -54,8 +68,25 @@ def create_message(identity: Identity, recipient: str, type: str, body: dict,
         "nonce": secrets.token_hex(16),
         "timestamp": float(time.time() if now is None else now),
     }
+    credential = identity.credential(fields["timestamp"])
+    if credential:
+        fields["credential"] = credential
     fields["signature"] = identity.sign(signed_bytes(fields))
     return json.dumps(fields)
+
+
+def short_lived_key(message: Message, owner_key: str, now: float) -> str:
+    """The key this message must be signed with, if the owner vouches for it now."""
+    credential = message.credential
+    if credential.agent != message.sender or not signature_is_valid(
+            owner_key, credential.signature, credential_bytes(credential.model_dump())):
+        raise Rejected("credential is not signed by the owner's current key")
+    if (credential.expires - credential.issued > CREDENTIAL_SECONDS
+            or credential.issued > now + MAX_CLOCK_AHEAD_SECONDS):
+        raise Rejected("credential has an impossible lifetime")
+    if now > credential.expires:
+        raise Rejected("credential has expired")
+    return credential.key
 
 
 def open_message(raw: str, store: Store, now: float | None = None) -> Message:
@@ -66,15 +97,19 @@ def open_message(raw: str, store: Store, now: float | None = None) -> Message:
         raise Rejected("message is too long")
     try:
         message = Message.model_validate_json(raw)
-        data = signed_bytes(message.model_dump())
+        data = signed_bytes(message.model_dump(exclude_unset=True))
     except (ValidationError, ValueError):
         raise Rejected("message does not match the required format") from None
 
     public_key = store.public_key_of(message.sender)
     if public_key is None:
         raise Rejected("sender is not registered")
+    if message.credential:
+        public_key = short_lived_key(message, public_key, now)
     if not signature_is_valid(public_key, message.signature, data):
         raise Rejected("bad signature: forged or changed message")
+    if not message.credential and store.needs_credential(message.sender):
+        raise Rejected("the long-term key may not sign messages for this agent")
     if message.sender == message.recipient:
         raise Rejected("sender and recipient are the same")
     age = now - message.timestamp

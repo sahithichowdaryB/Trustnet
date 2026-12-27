@@ -5,49 +5,51 @@ Run `python -m trustnet.agents` to see discovery.
 
 from trustnet.building import Building
 from trustnet.discovery import discover
-from trustnet.identity import Identity
+from trustnet.identity import Identity, OwnerKey, RunningKey
 from trustnet.messages import create_message
-from trustnet.rules import may_be_occupied, receive, unmet
+from trustnet.rules import TASKS, may_be_occupied, receive, unmet
 from trustnet.storage import Store
 
 HISTORY = "demo starting history"
 BUILDING_AGENT = "Building Agent"
 
-# The skills the Building agent looks for in each subtask.
-CLIMATE_SKILLS = {"temperature", "server_cooling"}
-SECURITY_SKILLS = {"occupancy", "lights", "locks", "alarm"}
-TASK_SKILLS = {"climate": CLIMATE_SKILLS, "security": SECURITY_SKILLS}
+# The skill the Building agent looks for in each task. Only locks, which guard the
+# doors, has a second agent: scores decide who goes first, the other is the backup.
+TASK_SKILLS = {task: {"temperature" if task == "climate" else task} for task in TASKS}
 
 WORKER = ("propose_action", "review", "vouch")
 
 # name, owner, skills, permissions, skill used in each past good job, past failures
 CAST = [
-    (BUILDING_AGENT, "Harbor House", (), ("assign_work", "review", "vouch"),
-     (), 0),
-    ("EcoTemp", "EcoTemp Ltd", ("temperature", "server_cooling"), WORKER,
-     ("temperature", "server_cooling", "temperature", "server_cooling"), 0),
-    ("NordAir", "NordAir GmbH", ("temperature", "server_cooling"), WORKER,
-     ("temperature", "temperature", "temperature"), 0),
-    ("SafeWatch", "SafeWatch Security", ("occupancy", "lights", "locks", "alarm"),
-     WORKER, ("occupancy", "lights", "locks", "alarm", "locks", "alarm"), 1),
-    ("Sentinel", "Sentinel Services", ("occupancy", "lights", "locks", "alarm"),
-     WORKER, ("occupancy", "lights", "locks"), 0),
-    ("Watchman", "Watchman Co", ("occupancy", "lights", "locks", "alarm"),
-     WORKER, ("occupancy", "locks"), 0),
+    (BUILDING_AGENT, "Harbor House", (), ("assign_work", "review", "vouch"), (), 0),
+    ("EcoTemp", "EcoTemp Ltd", ("temperature",), WORKER, ("temperature",) * 4, 0),
+    ("NordAir", "NordAir GmbH", ("server_cooling",), WORKER, ("server_cooling",) * 3, 0),
+    ("Sentinel", "Sentinel Services", ("lights",), WORKER, ("lights",) * 3, 0),
+    ("SafeWatch", "SafeWatch Security", ("locks",), WORKER, ("locks",) * 6, 1),
+    ("LockBox", "LockBox Ltd", ("locks",), WORKER, ("locks",) * 5, 1),
+    ("Watchman", "Watchman Co", ("alarm",), WORKER, ("alarm",) * 2, 0),
 ]
 
 
-def create_cast(store: Store, new_identity=lambda name: Identity.new()) -> dict:
-    """The operator registers the starting agents. Returns name -> Identity."""
+def create_cast(store: Store, new_identity=lambda name: Identity.new(),
+                owners: dict | None = None) -> dict:
+    """The operator registers the starting agents. Returns name -> RunningKey.
+
+    owners, if given, is filled with agent id -> OwnerKey.
+    """
     identities = {}
     for name, owner, skills, permissions, good_jobs, failures in CAST:
         identity = new_identity(name)
-        identities[name] = identity
+        owner_key = OwnerKey(identity)
+        identities[name] = RunningKey(owner_key)
+        if owners is not None:
+            owners[identity.agent_id] = owner_key
         if store.agent(identity.agent_id):
             continue  # already registered by an earlier run
         new_id = store.add_agent(name, identity.public_key_hex, owner, skills)
         store.set_permissions(new_id, permissions)
         store.set_trusted(new_id, True)
+        store.require_credential(new_id)
         for skill in good_jobs:
             store.add_event(new_id, "good", 1, HISTORY, skill)
         for _ in range(failures):
@@ -83,40 +85,49 @@ class Worker:
         return self._send("report", {"job": offer["job"], "claim": "the task is done"})
 
     def actions(self, task: str, readings: dict) -> list[dict]:
-        """Only the changes that are needed. The alarm comes last."""
+        """Only the changes that this one task needs."""
+        rooms = readings["rooms"]
+        if task == "alarm":
+            all_empty = not any(may_be_occupied(readings, room) for room in rooms)
+            return [{"kind": "alarm", "on": all_empty}] if readings["alarm_armed"] != all_empty else []
         actions = []
-        for room, state in readings["rooms"].items():
+        for room, state in rooms.items():
             in_use = may_be_occupied(readings, room)
-            if task == "climate":
+            if task in ("climate", "server_cooling"):
+                if (room == "server_room") != (task == "server_cooling"):
+                    continue
                 wanted = (self.SERVER_C if room == "server_room"
                           else self.IN_USE_C if in_use else self.EMPTY_C)
                 if state["celsius"] != wanted:
                     actions.append({"kind": "temperature", "room": room, "celsius": wanted})
-            else:
+            elif task == "lights":
                 if state["light"] != in_use:
                     actions.append({"kind": "light", "room": room, "on": in_use})
-                if state["locked"] == in_use:
-                    actions.append({"kind": "lock", "room": room, "on": not in_use})
-        all_empty = not any(may_be_occupied(readings, room) for room in readings["rooms"])
-        if task == "security" and readings["alarm_armed"] != all_empty:
-            actions.append({"kind": "alarm", "on": all_empty})
+            elif state["locked"] == in_use:
+                actions.append({"kind": "lock", "room": room, "on": not in_use})
         return actions
 
     def _send(self, type: str, body: dict) -> str:
         return create_message(self.identity, "network", type, body)
 
 
+def replace_keys(store: Store, owner: OwnerKey, running: RunningKey) -> None:
+    """The operator registers the owner's new key. Old keys stop working at once."""
+    store.replace_key(owner.agent_id, owner.replace())
+    running.forget()
+    store.add_log("operator", f"replaced the keys of {store.agent(owner.agent_id).label()}",
+                  "old keys no longer work; the id and reputation stay")
+
+
 def main() -> None:
     store = Store()
     requester = create_cast(store)[BUILDING_AGENT].agent_id
     print(f"Scores include {HISTORY}. All agents are fictional.")
-    for title, needed in (("Climate", CLIMATE_SKILLS), ("Security", SECURITY_SKILLS)):
-        print(f"\n{title} subtask needs: {', '.join(sorted(needed))}")
+    for task, needed in TASK_SKILLS.items():
+        print(f"\n{task} task needs: {', '.join(needed)}")
         result = discover(store, requester, needed)
         for place, c in enumerate(result.ranking, start=1):
             print(f"  {place}. {c.agent.label()}\n     {c.reason}")
-        for c in result.excluded:
-            print(f"  -  {c.agent.label()}\n     {c.reason}")
     print("\nSimulated building:")
     readings = Building().read_sensors()
     for room, state in readings["rooms"].items():

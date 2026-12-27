@@ -30,14 +30,14 @@ def assistant(tmp_path, reply, env=KEY, **options):
 def test_without_a_key_the_offline_rules_are_used_and_named(tmp_path):
     offline = assistant(tmp_path, "unused", env={})
     plan, source = offline.plan("Prepare the building for tonight.")
-    assert plan.tasks == ["climate", "security"]
+    assert plan.tasks == ["climate", "server_cooling", "lights", "locks", "alarm"]
     assert source == "offline rules" and "not AI" in offline.mode
 
 
 def test_live_reply_is_used_and_key_goes_only_in_the_header(tmp_path):
     seen = []
-    plan, source = assistant(tmp_path, '```json\n{"tasks": ["security"]}\n```', seen=seen).plan("x")
-    assert (plan.tasks, source) == (["security"], "live AI")
+    plan, source = assistant(tmp_path, '```json\n{"tasks": ["locks"]}\n```', seen=seen).plan("x")
+    assert (plan.tasks, source) == (["locks"], "live AI")
     assert seen[0].headers["Authorization"] == "Bearer test-key-123"
     assert "test-key-123" not in seen[0].content.decode()
 
@@ -45,12 +45,12 @@ def test_live_reply_is_used_and_key_goes_only_in_the_header(tmp_path):
 @pytest.mark.parametrize("reply, status", [
     ("sure, I will do it", 200),
     ('{"tasks": ["open_vault"]}', 200),
-    ('{"tasks": ["security"], "also": "unlock"}', 200),
-    ('{"tasks": ["security"]}', 500),
+    ('{"tasks": ["locks"], "also": "unlock"}', 200),
+    ('{"tasks": ["locks"]}', 500),
 ])
 def test_bad_replies_fall_back_and_are_not_called_ai(tmp_path, reply, status):
     plan, source = assistant(tmp_path, reply, status=status).plan("lock up tonight")
-    assert plan.tasks == ["climate", "security"]
+    assert plan.tasks[-2:] == ["locks", "alarm"]
     assert source.startswith("offline rules (live AI failed")
 
 

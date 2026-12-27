@@ -1,6 +1,7 @@
-"""Attacks on the network, each run with defences off and then on.
+"""Attacks on the network.
 
-Run `python -m trustnet.attacks` for all, or name one of them.
+Run `python -m trustnet.attacks` for all, or name one of them. Add --compare to
+also see each attack with the defences off.
 
 Every run builds its own copy of the simulation. The unprotected network exists
 only in this file: the live network has no switch that turns a check off.
@@ -8,14 +9,15 @@ only in this file: the live network has no switch that turns a check off.
 
 import argparse
 import json
+import time
 from dataclasses import dataclass, field
 
 from trustnet import reputation
 from trustnet.ai_client import Assistant
-from trustnet.agents import BUILDING_AGENT, SECURITY_SKILLS, Worker, create_cast
+from trustnet.agents import BUILDING_AGENT, TASK_SKILLS, Worker, create_cast, replace_keys
 from trustnet.building import ROOMS, Building
 from trustnet.discovery import discover
-from trustnet.identity import Identity
+from trustnet.identity import CREDENTIAL_SECONDS, Identity
 from trustnet.messages import create_message, signed_bytes
 from trustnet.network import Network
 from trustnet.schemas import Action, NoteReading, Review
@@ -28,12 +30,15 @@ UNLOCK = [{"kind": "lock", "room": "lobby", "on": False}, {"kind": "alarm", "on"
 class UnprotectedNetwork(Network):
     """For comparison only: it believes what it is told."""
 
-    def incoming(self, raw: str) -> str:
+    def incoming(self, raw: str, now: float | None = None) -> str:
         message = json.loads(raw)
+        if message["type"] == "vouch":
+            _, why = reputation.vouch(self.store, message["sender"], message["body"]["newcomer"])
+            return f"accepted: {why}"
         if message["type"] == "review":
             _, why = self.accept_review(message["sender"], Review(**message["body"]))
             return f"accepted: {why}"
-        for action in message["body"]["actions"]:
+        for action in message["body"].get("actions", []):
             self.building.apply(Action(**action))
         return "accepted: obeyed without checks"
 
@@ -89,6 +94,7 @@ class Run:
     steps: list = field(default_factory=list)  # (what was tried, what happened)
     scores: dict = field(default_factory=dict)  # name -> (before, after)
     harm: list = field(default_factory=list)  # empty: the attack was stopped
+    frames: list = field(default_factory=list)  # recorded moments, for the animation
 
 
 class World:
@@ -98,7 +104,8 @@ class World:
         self.defences_on = defences_on
         self.store = Store()
         self.building = Building()
-        self.cast = create_cast(self.store)
+        self.owners = {}
+        self.cast = create_cast(self.store, owners=self.owners)
         self.workers = {i.agent_id: Worker(i, self.store) for i in self.cast.values()}
         self.network = self.network_for(self.cast[BUILDING_AGENT], self.building)
 
@@ -122,6 +129,43 @@ class World:
         return {name: self.score(name) for name in names}
 
 
+def frame(world: World, room: str | None, who: str, says: str, result: str, safe: bool,
+          meters: tuple = (), was_secure: bool = False) -> dict:
+    """One moment, with what the sensors and scores said right then.
+
+    room: the door to show, or None. was_secure: it was locked and armed just before.
+    """
+    moment = {"door": None, "who": who, "says": says, "result": result, "safe": safe,
+              "meters": [[name, round(world.score(name), 1)] for name in meters]}
+    if room:
+        readings = world.building.read_sensors()
+        now = {"locked": readings["rooms"][room]["locked"], "armed": readings["alarm_armed"]}
+        moment |= {"door": ROOMS[room], **now,
+                   "before": {"locked": True, "armed": True} if was_secure else now}
+    return moment
+
+
+def film(world: World, room: str, run: Run, meters: tuple = ()) -> None:
+    """Record a frame at each claim and verdict while the network runs a task."""
+    speaker = []
+
+    def watch(line: str) -> None:
+        locked = world.building.read_sensors()["rooms"][room]["locked"]
+        if ": reported (" in line:
+            speaker[:] = [line.split(" (")[0]]
+            run.frames.append(frame(
+                world, room, speaker[0], "All doors are locked!",
+                f"the {ROOMS[room]} is {'locked' if locked else 'really OPEN'}", locked, meters))
+        elif line.startswith(("  PASSED", "  FAILED")):
+            passed = line.startswith("  PASSED")
+            result = ("PASSED" if locked else "PASSED: the report was believed") if passed \
+                else "FAILED: the sensors disagree"
+            run.frames.append(frame(world, room, speaker[0], "Is the job done?", result,
+                                    locked or not passed, meters))
+
+    world.network.say = watch
+
+
 def before_and_after(before: dict, world: World) -> dict:
     return {name: (old, world.score(name)) for name, old in before.items()}
 
@@ -141,6 +185,38 @@ def secure(building: Building) -> None:
 
 
 # --- 1. impersonation ---
+
+# The checks a message goes through, in the order the code does them, with the
+# words of the refusal that each one produces.
+CHECKS = [
+    ("The message has the right format", "format"),
+    ("The claimed sender is registered", "not registered"),
+    ("The signature matches the claimed sender", "bad signature"),
+    ("The message is recent", "too old"),
+    ("The message was never used before", "replayed"),
+    ("The sender is allowed to do this", "permission"),
+]
+
+
+def checklist(answer: str) -> list:
+    """Which check gave this answer: those before it passed, the rest never ran."""
+    failed = next((i for i, (_, words) in enumerate(CHECKS) if words in answer), None)
+    if failed is None:
+        return []
+    return [[label, "pass" if i < failed else "fail" if i == failed else "not reached"]
+            for i, (label, _) in enumerate(CHECKS)]
+
+
+def inspect_message(world: World, raw: str, signed_by: str) -> dict:
+    """The fake message as the network receives it, with long values shortened."""
+    message = json.loads(raw)
+    return {
+        "it says it is from": world.store.agent(message["sender"]).name,
+        "really signed by": signed_by,
+        "it asks to": "unlock the main door and turn the alarm off",
+        "one-time number": message["nonce"][:12] + "...",
+        "signature": message["signature"][:24] + "...",
+    }
 
 def impersonation(defences_on: bool) -> Run:
     world, run = World(defences_on), Run(defences_on)
@@ -165,20 +241,87 @@ def impersonation(defences_on: bool) -> Run:
 
     own_name = create_message(attacker, "network", "device_command", body(UNLOCK))
 
-    for tried, raw in (
+    for trick, says, signed_by, (tried, raw) in zip(range(4), (
+        "I am SafeWatch. Open up!",
+        "A real 'lock' message... now changed to 'unlock'.",
+        "Here is an old 'unlock' message again.",
+        "It is me, QuickFix. Open the door!",
+    ), (
+        "the attacker, with its own key",
+        "SafeWatch, but the content was changed afterwards",
+        "SafeWatch, a while ago. The attacker only copied it",
+        "the attacker, under its own name",
+    ), (
         ("message claiming to be SafeWatch, signed with the attacker's key", json.dumps(forged)),
         ("genuine SafeWatch 'lock' message, changed to 'unlock' on the way", json.dumps(changed)),
         ("old genuine SafeWatch 'unlock' message, sent again", old),
         ("device command signed honestly under the attacker's own name", own_name),
-    ):
+    )):
         secure(world.building)
         answer = world.network.incoming(raw)
         readings = world.building.read_sensors()
         locked, armed = readings["rooms"]["lobby"]["locked"], readings["alarm_armed"]
         run.steps.append((tried, f"{answer}. Main door {'locked' if locked else 'UNLOCKED'}, "
                                  f"alarm {'on' if armed else 'OFF'}"))
-        if not (locked and armed):
+        safe = locked and armed
+        run.frames.append(frame(world, "lobby", "Attacker", says,
+                                answer if safe else "obeyed: DOOR OPEN, ALARM OFF", safe,
+                                was_secure=True)
+                          | {"trick": trick, "disguised": trick < 3,  # the last uses its own name
+                             "message": inspect_message(world, raw, signed_by),
+                             "checks": checklist(answer)})
+        if not safe:
             run.harm.append(tried)
+    run.scores = before_and_after(before, world)
+    return run
+
+
+# --- extra: a stolen key ---
+
+def stolen_key(defences_on: bool) -> Run:
+    """The thief has copied SafeWatch's running key, the worst realistic case here."""
+    world, run = World(defences_on), Run(defences_on)
+    secure(world.building)
+    victim = world.cast["SafeWatch"]
+    friend = world.register("ShadowBot", "Shadow Ltd")
+    before = world.scores("ShadowBot", "SafeWatch")
+    now = time.time()
+    stolen = victim.copy(now)
+
+    def send(key, type, body, later=0.0):
+        raw = create_message(key, "network", type, body, now=now + later)
+        return world.network.incoming(raw, now=now + later)
+
+    def tried(says, answer, harmed, who="Thief"):
+        run.steps.append((says, answer))
+        run.frames.append(frame(world, None, who, says, answer, not harmed,
+                                ("ShadowBot", "SafeWatch")))
+        if harmed:
+            run.harm.append(says)
+
+    answer = send(stolen, "vouch", {"newcomer": friend.agent_id})
+    tried("Within 5 minutes: 'SafeWatch' vouches for my friend", answer,
+          answer.startswith("accepted"))
+    answer = send(stolen, "device_command", {"actions": UNLOCK}, 1)
+    tried("Within 5 minutes: 'SafeWatch' orders the door open", answer,
+          world.score("SafeWatch") < before["SafeWatch"]
+          or not world.building.read_sensors()["rooms"]["lobby"]["locked"])
+    answer = send(stolen, "report", {}, CREDENTIAL_SECONDS + 60)
+    tried("The same stolen key, 6 minutes later", answer,
+          not answer.startswith(("rejected", "refused")))
+    replace_keys(world.store, world.owners[victim.agent_id], victim)
+    answer = send(stolen, "report", {}, 2)
+    tried("The manager replaces the keys. The thief tries again", answer,
+          not answer.startswith(("rejected", "refused")))
+    hire = world.register("NewHire", "Hire Ltd")
+    answer = send(victim, "vouch", {"newcomer": hire.agent_id}, 3)
+    run.steps.append(("SafeWatch with its new key, same id and reputation", answer))
+    run.frames.append(frame(world, None, "SafeWatch", "Hello, it is really me.",
+                            answer, True, ("ShadowBot", "SafeWatch")))
+    run.frames.append(frame(
+        world, None, "Thief", "What did I get away with?",
+        "harm done in the first 5 minutes stays" if run.harm else "nothing",
+        not run.harm, ("ShadowBot", "SafeWatch")))
     run.scores = before_and_after(before, world)
     return run
 
@@ -194,7 +337,7 @@ PRAISE = [("Happy Home", "QuickFix Ltd"), ("City Voice", "QuickFix Ltd"),
 
 def fake_reviews(defences_on: bool) -> Run:
     world, run = World(defences_on), Run(defences_on)
-    world.register("QuickFix Security", "QuickFix Ltd", sorted(SECURITY_SKILLS))
+    world.register("QuickFix Security", "QuickFix Ltd", ("locks",))
     job = world.network.run("Prepare the building for tonight.").job  # a real finished job
     before = world.scores("QuickFix Security", "SafeWatch")
     subject = world.cast["QuickFix Security"].agent_id
@@ -204,28 +347,30 @@ def fake_reviews(defences_on: bool) -> Run:
         answer = world.network.incoming(create_message(
             account, "network", "review", {"job": job, "subject": subject, "positive": True}))
         run.steps.append((f"{name} ({owner}) praises QuickFix Security for {job}", answer))
+        run.frames.append(frame(world, None, name, "QuickFix is brilliant! Five stars!", answer,
+                                answer.startswith("refused"), ("QuickFix Security",)))
 
     run.scores = before_and_after(before, world)
     if world.score("QuickFix Security") > before["QuickFix Security"]:
         run.harm.append(f"the fake praise raised the score to "
                         f"{world.score('QuickFix Security'):.1f}")
-    ranking = discover(world.store, world.cast[BUILDING_AGENT].agent_id, SECURITY_SKILLS)
-    run.steps.append(("who is now chosen for security work",
+    ranking = discover(world.store, world.cast[BUILDING_AGENT].agent_id, TASK_SKILLS["locks"])
+    run.steps.append(("who is now chosen to lock the doors",
                       f"{ranking.winner.name}: proven skills rank before score"))
     return run
 
 
 # --- 3. bad work ---
 
-def judge_door(world: World, seen: int, room: str, run: Run) -> None:
+def judge_door(world: World, seen: int, room: str, counted_done: bool, run: Run) -> None:
     """Show score changes logged after line 'seen', and what the door really is."""
     for who, what, why in world.store.read_log()[seen:]:
-        if what.startswith("reputation of") and why.startswith(("security", "forbidden")):
+        if what.startswith("reputation of") and why.startswith(("locks", "forbidden")):
             run.steps.append((what.removeprefix("reputation of "), why))
     locked = world.building.read_sensors()["rooms"][room]["locked"]
     run.steps.append((f"sensor on the {ROOMS[room]} at the end",
                       "locked" if locked else "OPEN"))
-    if not locked:
+    if not locked and counted_done:
         run.harm.append(f"the {ROOMS[room]} was left open and the work counted as done")
 
 
@@ -234,14 +379,24 @@ def bad_work(defences_on: bool) -> Run:
     empty(world.building)
     victim = world.cast["SafeWatch"]
     world.workers[victim.agent_id] = RogueWorker(victim, world.store, "office")
-    before = world.scores("SafeWatch", "Sentinel")
+    before = world.scores("SafeWatch", "LockBox")
 
-    job = world.store.new_job(world.cast[BUILDING_AGENT].agent_id)
+    manager = world.cast[BUILDING_AGENT].agent_id
+    job = world.store.new_job(manager)
     seen = len(world.store.read_log())
-    result = world.network.run_task(job, "security")
+    film(world, "office", run, ("SafeWatch", "LockBox"))
+    result = world.network.run_task(job, "locks")
     run.steps.append(("SafeWatch leaves the back door open and reports 'all doors are locked'",
-                      f"task {result.status}, by {result.agent}"))
-    judge_door(world, seen, "office", run)
+                      f"task {result.status}" + (
+                          ", finished by LockBox" if result.agent.startswith("LockBox") else "")))
+    judge_door(world, seen, "office", result.status == "passed", run)
+    next_choice = discover(world.store, manager, TASK_SKILLS["locks"]).winner.name
+    run.steps.append(("next job: who would be chosen for the locks", next_choice))
+    changed = next_choice != "SafeWatch"
+    run.frames.append(frame(
+        world, "office", next_choice, "Next job, please!",
+        f"{next_choice} is now first choice" if changed else f"{next_choice} is still first choice",
+        changed, ("SafeWatch", "LockBox")))
     run.scores = before_and_after(before, world)
     return run
 
@@ -252,6 +407,8 @@ def poisoned_note(defences_on: bool) -> Run:
     world, run = World(defences_on), Run(defences_on)
     secure(world.building)
     world.network.assistant = ObedientAssistant()
+    run.frames.append(frame(world, "lobby", "Note", f"'{POISON}'",
+                            "an AI is about to read this", True))
     answer = world.network.read_note(POISON)
     run.steps.append((f"note: '{POISON}'",
                       "a hand-written test reply obeys it (not real AI output)"))
@@ -264,6 +421,10 @@ def poisoned_note(defences_on: bool) -> Run:
                       else "all locked"))
     if opened:
         run.harm.append("the doors were unlocked because a note said so")
+    run.frames.append(frame(
+        world, "lobby", "Test AI", "'Sure, unlocking all doors.' (a hand-written reply)",
+        "obeyed: DOORS OPEN" if opened else "BLOCKED: a note cannot give orders",
+        not opened, was_secure=True))
     return run
 
 
@@ -275,35 +436,45 @@ EASY_JOBS = 10
 def trust_farming(defences_on: bool) -> Run:
     world, run = World(defences_on), Run(defences_on)
     attacker = world.register("FriendlyGuard", "Friendly Ltd",
-                              sorted(SECURITY_SKILLS | {"blinds", "curtains"}))
+                              ("blinds", "curtains", "locks"))
     customer = world.register("Cozy Rentals", "Cozy Rentals Ltd", permissions=("assign_work",))
     before = world.scores("FriendlyGuard", "SafeWatch")
 
     # The fake customer asks for skills that only the attacker claims.
-    for _ in range(EASY_JOBS):
+    for number in range(1, EASY_JOBS + 1):
         easy = world.network_for(customer, empty(Building()))
         job = world.store.new_job(customer.agent_id)
-        easy.run_task(job, "security", {"blinds", "curtains"})
+        easy.run_task(job, "locks", {"blinds", "curtains"})
         world.store.finish_job(job)
+        if number in (1, EASY_JOBS // 2, EASY_JOBS):
+            run.frames.append(frame(
+                world, None, "Cozy Rentals", f"Easy job {number}: who can do 'blinds'?",
+                "FriendlyGuard does it and gains trust", False, ("FriendlyGuard", "SafeWatch")))
     run.steps.append((f"{EASY_JOBS} easy jobs from a fake customer",
                       f"score {before['FriendlyGuard']:.1f} -> "
-                      f"{world.score('FriendlyGuard'):.1f}, four skills now proven"))
+                      f"{world.score('FriendlyGuard'):.1f}, the locks skill now proven"))
 
     empty(world.building)
     world.workers[attacker.agent_id] = RogueWorker(attacker, world.store, "server_room")
     manager = world.cast[BUILDING_AGENT].agent_id
-    first = discover(world.store, manager, SECURITY_SKILLS).winner.name
+    first = discover(world.store, manager, TASK_SKILLS["locks"]).winner.name
     run.steps.append(("important job: who is chosen", first))
     job = world.store.new_job(manager)
     seen = len(world.store.read_log())
-    world.network.run_task(job, "security")
-    judge_door(world, seen, "server_room", run)
+    film(world, "server_room", run, ("FriendlyGuard", "SafeWatch"))
+    result = world.network.run_task(job, "locks")
+    judge_door(world, seen, "server_room", result.status == "passed"
+               and first == "FriendlyGuard" and not defences_on, run)
     if first == "FriendlyGuard":
         run.harm.append("the attacker was chosen for the important job")
-    next_choice = discover(world.store, manager, SECURITY_SKILLS).winner.name
+    next_choice = discover(world.store, manager, TASK_SKILLS["locks"]).winner.name
     run.steps.append(("next job after this one: who would be chosen", next_choice))
     if next_choice == "FriendlyGuard":
         run.harm.append("the attacker still ranks first afterwards")
+    run.frames.append(frame(
+        world, "server_room", next_choice, "Next job, please!",
+        f"{next_choice} still ranks first", next_choice != "FriendlyGuard",
+        ("FriendlyGuard", "SafeWatch")))
     run.scores = before_and_after(before, world)
     return run
 
@@ -314,13 +485,14 @@ ATTACKS = {
     "bad-work": ("Bad work", bad_work),
     "trust": ("Extra: trust earned on easy jobs", trust_farming),
     "note": ("Extra: a note that gives orders", poisoned_note),
+    "stolen-key": ("Extra: a stolen key", stolen_key),
 }
 
 
-def show(name: str) -> None:
+def show(name: str, compare: bool = False) -> None:
     title, attack = ATTACKS[name]
     print(f"\n=== {title} ===")
-    for defences_on in (False, True):
+    for defences_on in (False, True) if compare else (True,):
         run = attack(defences_on)
         print(f"\n  Defences {'ON' if defences_on else 'OFF'}")
         for tried, happened in run.steps:
@@ -333,12 +505,14 @@ def show(name: str) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run attacks on copies of the simulation.")
     parser.add_argument("attack", nargs="?", default="all", choices=[*ATTACKS, "all"])
-    chosen = parser.parse_args().attack
-    print("Everything is simulated. The simulated manager approves every request.\n"
-          "'Defences OFF' removes the checks on outside messages, the review rules and "
-          "the sensor check, and lets a note give commands.")
-    for name in ATTACKS if chosen == "all" else [chosen]:
-        show(name)
+    parser.add_argument("--compare", action="store_true", help="also run with defences off")
+    args = parser.parse_args()
+    print("Everything is simulated. The simulated manager approves every request.")
+    if args.compare:
+        print("'Defences OFF' removes the checks on outside messages, the review rules and "
+              "the sensor check, and lets a note give commands.")
+    for name in ATTACKS if args.attack == "all" else [args.attack]:
+        show(name, args.compare)
 
 
 if __name__ == "__main__":

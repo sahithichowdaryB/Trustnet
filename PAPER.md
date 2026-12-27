@@ -8,7 +8,7 @@ Section numbers are from its HTML version 1.
 | In the paper | In this project |
 |---|---|
 | §5 A user says "Prepare the building for after-hours operation" | The manager's sentence |
-| §5.2 Split into subtasks for specialised agents; check occupancy before locks and alarms | Climate and security tasks; the safety rules |
+| §5.2 Split into subtasks for specialised agents; check occupancy before locks and alarms | Tasks for specialised agents (temperature, cooling, lights, locks, alarm); the safety rules |
 | §5.3, §6.7.1 A person in a conference room: keep lights, hold back lock and alarm, tell staff, secure the rest | The meeting-room story |
 | §6.7.3 No detected occupancy is not proof a room is empty | Unknown counts as occupied |
 | §6.7.3 An unconfirmed lock command is not a successful lock | Only sensors decide "done" |

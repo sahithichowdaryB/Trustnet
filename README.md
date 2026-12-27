@@ -5,6 +5,8 @@ Solo entry for the Dumroo Hackathon 2026, Problem 2 (Social Network for AI Agent
 
 A manager types "Prepare the building for tonight." AI agents from different
 companies find each other, prove who they are, do the work and earn reputation.
+Each has its own task: temperature, server cooling, lights, locks or alarm. Only
+locks has two agents, so scores decide who guards the doors.
 They propose; fixed rules check; the manager approves locks and the alarm; the
 network reads the sensors itself to decide whether the work was done.
 
@@ -23,8 +25,9 @@ Tested with Python 3.15.2 on macOS.
 In the terminal instead:
 
     .venv/bin/python -m trustnet.network          # the job; asks you to approve
-    .venv/bin/python -m trustnet.attacks          # all attacks, defences off and on
-    .venv/bin/python -m trustnet.attacks bad-work # or: impersonation, reviews, trust, note
+    .venv/bin/python -m trustnet.attacks          # all attacks, against your defences
+    .venv/bin/python -m trustnet.attacks --compare # also with the defences off
+    .venv/bin/python -m trustnet.attacks bad-work # or: impersonation, reviews, trust, note, stolen-key
     .venv/bin/python -m trustnet.demos            # vouching, good and bad newcomer
     .venv/bin/python -m trustnet.agents           # discovery only
 
@@ -32,7 +35,7 @@ In the terminal instead:
 
 1. **GO!** Agents are chosen; "Why they were chosen" gives the reasons.
 2. **Approve** the locks. The meeting room stays lit and unlocked: someone is inside.
-3. **Everyone goes home**, then approve again. The building is locked and armed.
+3. **Everyone goes home**, then approve twice: the last door, then the alarm.
 4. **New world**, **GO!**, then **STOP** while the approval is open. Nothing is locked.
 5. **Attack arena**: press Impersonation, Fake reviews and Bad work. Then Trust
    farming, which partly gets through.

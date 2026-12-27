@@ -6,9 +6,14 @@ from trustnet.identity import Identity
 from trustnet.messages import create_message
 from trustnet.network import Network
 from trustnet.reputation import score
-from trustnet.rules import unmet
+from trustnet.discovery import discover
+from trustnet.rules import TASKS, unmet
 
 GOAL = "Prepare the building for tonight."
+
+
+def statuses(result):
+    return {t.task: t.status for t in result.tasks}
 
 
 class Setup:
@@ -56,7 +61,7 @@ def test_job_is_completed_after_the_person_leaves(setup):
     result = setup.network.run(GOAL)
     readings = setup.building.read_sensors()
     assert result.done and not result.waiting
-    assert unmet("climate", readings) == unmet("security", readings) == []
+    assert not any(unmet(task, readings) for task in TASKS)
     assert readings["alarm_armed"]
 
 
@@ -71,10 +76,26 @@ def test_manager_saying_no_changes_nothing_and_blames_nobody(store):
     setup = Setup(store, approve=lambda agent, actions: False)
     before = setup.score("SafeWatch")
     result = setup.network.run(GOAL)
-    assert [t.status for t in result.tasks] == ["passed", "rejected by manager"]
+    assert statuses(result) == {
+        "climate": "passed", "server_cooling": "passed", "lights": "passed",
+        "locks": "rejected by manager", "alarm": "already done"}
     assert not any(setup.room(room)["locked"] for room in ROOMS)
-    assert setup.room("lobby")["light"]
     assert setup.score("SafeWatch") == before
+
+
+def test_each_task_is_done_by_a_different_agent(setup):
+    result = setup.network.run(GOAL)
+    done = [t for t in result.tasks if t.agent]
+    assert len({t.agent for t in done}) == len(done) == 4  # the alarm stays off tonight
+
+
+def test_alarm_is_never_armed_over_unlocked_doors(store):
+    setup = Setup(store, approve=lambda agent, actions: False)
+    for room in ROOMS:
+        setup.building.set_occupied(room, False)
+    result = setup.network.run(GOAL)
+    assert statuses(result)["alarm"] == "handed to manager"
+    assert not setup.building.read_sensors()["alarm_armed"]
 
 
 def test_only_locks_and_the_alarm_are_put_to_the_manager(setup):
@@ -84,26 +105,28 @@ def test_only_locks_and_the_alarm_are_put_to_the_manager(setup):
 
 
 class Lazy(Worker):
-    """Does nothing useful for security."""
+    """Does only part of its job."""
 
     def actions(self, task, readings):
-        return [{"kind": "light", "room": "lobby", "on": False}]
+        return super().actions(task, readings)[:1]
 
 
-def test_failed_work_moves_to_another_agent(setup):
+def test_failed_work_goes_to_the_manager(setup):
+    setup.replace("Sentinel", Lazy)
+    result = setup.network.run(GOAL)
+    assert statuses(result)["lights"] == "handed to manager" and not result.done
+    assert statuses(result)["locks"] == "passed"  # the other agents still finish
+
+
+def test_the_second_locks_agent_takes_over_and_is_chosen_next_time(setup):
     setup.replace("SafeWatch", Lazy)
     before = setup.score("SafeWatch")
-    security = setup.network.run(GOAL).tasks[1]
-    assert (security.status, security.attempts) == ("passed", 2)
-    assert security.agent.startswith("Sentinel")
+    result = setup.network.run(GOAL)
+    locks = next(t for t in result.tasks if t.task == "locks")
+    assert locks.status == "passed" and locks.agent.startswith("LockBox")
     assert setup.score("SafeWatch") < before
-
-
-def test_after_three_failures_the_manager_takes_over(setup):
-    for name in ("SafeWatch", "Sentinel", "Watchman"):
-        setup.replace(name, Lazy)
-    security = setup.network.run(GOAL).tasks[1]
-    assert (security.status, security.attempts) == ("handed to manager", 3)
+    winner = discover(setup.store, setup.cast[BUILDING_AGENT].agent_id, {"locks"}).winner
+    assert winner.name == "LockBox"
 
 
 class LocksEverything(Worker):
@@ -114,10 +137,10 @@ class LocksEverything(Worker):
 def test_unsafe_proposal_is_blocked_and_penalised(setup):
     setup.replace("SafeWatch", LocksEverything)
     before = setup.score("SafeWatch")
-    result = setup.network.run(GOAL)
+    setup.network.run(GOAL)
     assert not setup.room("meeting_room")["locked"]
+    assert setup.room("lobby")["locked"]  # LockBox did the job properly
     assert setup.score("SafeWatch") < before
-    assert result.tasks[1].agent.startswith("Sentinel")
 
 
 class ClimateOpensDoors(Worker):
@@ -127,20 +150,32 @@ class ClimateOpensDoors(Worker):
 
 def test_climate_agent_cannot_touch_locks(setup):
     setup.replace("EcoTemp", ClimateOpensDoors)
-    climate = setup.network.run(GOAL).tasks[0]
-    assert climate.agent.startswith("NordAir")
+    result = setup.network.run(GOAL)
+    assert statuses(result)["climate"] == "handed to manager"
     assert any("not part of the climate task" in why for _, _, why in setup.store.read_log())
+
+
+class CoolsTheWrongRoom(Worker):
+    def actions(self, task, readings):
+        return [{"kind": "temperature", "room": "server_room", "celsius": 20.0}]
+
+
+def test_climate_agent_cannot_change_the_server_room(setup):
+    setup.replace("EcoTemp", CoolsTheWrongRoom)
+    assert statuses(setup.network.run(GOAL))["climate"] == "handed to manager"
 
 
 def test_stopping_an_agent_during_approval_stops_its_actions(store):
     def stop_then_approve(agent, actions):
-        store.set_stopped(setup.cast["SafeWatch"].agent_id, True)
+        for name in ("SafeWatch", "LockBox"):
+            store.set_stopped(setup.cast[name].agent_id, True)
         return True
 
     setup = Setup(store, approve=stop_then_approve)
     before = setup.score("SafeWatch")
-    security = setup.network.run(GOAL).tasks[1]
-    assert security.agent.startswith("Sentinel")
+    result = setup.network.run(GOAL)
+    assert statuses(result)["locks"] == "handed to manager"
+    assert not setup.room("lobby")["locked"]
     assert setup.score("SafeWatch") == before
 
 
@@ -152,7 +187,7 @@ def test_someone_entering_during_approval_blames_nobody(store):
     setup = Setup(store, approve=someone_enters)
     before = setup.score("SafeWatch")
     setup.network.run(GOAL)
-    assert not setup.room("lobby")["locked"] and setup.room("lobby")["light"]
+    assert not setup.room("lobby")["locked"]
     assert setup.score("SafeWatch") >= before
 
 
@@ -184,5 +219,4 @@ def test_stop_wins_over_an_approval_given_at_the_same_moment(store):
     result = setup.network.run(GOAL)
     assert result.stopped and not result.done
     assert not any(setup.room(room)["locked"] for room in ROOMS)
-    assert setup.room("lobby")["light"]  # not even actions that need no approval
     assert setup.score("SafeWatch") == before

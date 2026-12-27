@@ -21,7 +21,8 @@ CREATE TABLE IF NOT EXISTS agents (
     skills TEXT NOT NULL,
     permissions TEXT NOT NULL DEFAULT '[]',
     trusted INTEGER NOT NULL DEFAULT 0,
-    stopped INTEGER NOT NULL DEFAULT 0
+    stopped INTEGER NOT NULL DEFAULT 0,
+    needs_credential INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS events (
     number INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -165,7 +166,19 @@ class Store:
         profile = self.agent(some_id)
         return profile.public_key if profile else None
 
+    def needs_credential(self, some_id: str) -> bool:
+        row = self.db.execute(
+            "SELECT needs_credential FROM agents WHERE id = ?", (some_id,)).fetchone()
+        return bool(row and row[0])
+
     # --- human operator only: no message from an agent can reach these ---
+
+    def require_credential(self, some_id: str) -> None:
+        self._update("needs_credential", 1, some_id)
+
+    def replace_key(self, some_id: str, public_key_hex: str) -> None:
+        """A new long-term key. The id, and so the reputation, stay."""
+        self._update("public_key", public_key_hex, some_id)
 
     def set_permissions(self, some_id: str, permissions) -> None:
         self._update("permissions", json.dumps(sorted(permissions)), some_id)

@@ -17,7 +17,7 @@ from trustnet.building import ROOMS, Building
 from trustnet.discovery import discover
 from trustnet.identity import Identity
 from trustnet.messages import Message, Rejected, create_message
-from trustnet.rules import (TASK_KINDS, Forbidden, check_safety, decide, fingerprint,
+from trustnet.rules import (TASKS, Forbidden, check_safety, decide, fingerprint, in_task,
                             may_be_occupied, needs_approval, receive, unmet)
 from trustnet.schemas import Action, Proposal, Review, Vouch
 from trustnet.storage import Store
@@ -57,17 +57,6 @@ def describe(action: Action) -> str:
     if action.kind == "light":
         return f"switch the {action.room} light {'on' if action.on else 'off'}"
     return f"{'lock' if action.on else 'unlock'} the {ROOMS[action.room]}"
-
-
-def skills_used(task: str, actions: list) -> set:
-    names = {"light": "lights", "lock": "locks", "alarm": "alarm"}
-    used = {"occupancy"} if task == "security" and actions else set()
-    for action in actions:
-        if action.kind == "temperature":
-            used.add("server_cooling" if action.room == "server_room" else "temperature")
-        else:
-            used.add(names[action.kind])
-    return used
 
 
 class Network:
@@ -128,21 +117,22 @@ class Network:
 
     # --- messages ---
 
-    def deliver(self, raw: str, recipient: str = "network") -> Message:
+    def deliver(self, raw: str, recipient: str = "network",
+                now: float | None = None) -> Message:
         """Check a message. A known sender of a forbidden command is penalised."""
         try:
-            return receive(raw, self.store, recipient=recipient)
+            return receive(raw, self.store, now, recipient=recipient)
         except Forbidden as error:
             if error.punishable:
                 reputation.penalise(self.store, error.sender, str(error))
             raise
 
-    def incoming(self, raw: str) -> str:
+    def incoming(self, raw: str, now: float | None = None) -> str:
         """A message that arrives on its own, outside a job. Returns the answer."""
         if self.halted.is_set():
             return "refused: the system is stopped"
         try:
-            message = self.deliver(raw)
+            message = self.deliver(raw, now=now)
             if message.type == "review":
                 review = Review.model_validate(message.body)
                 accepted, why = self.accept_review(message.sender, review)
@@ -176,7 +166,12 @@ class Network:
             self.checkpoint()
             self.note("Building Agent", f"{result.job}: {goal[:200]}",
                       f"planned by {source}: {', '.join(plan.tasks)}")
-            for task in plan.tasks:
+            for task in sorted(plan.tasks, key=TASKS.index):
+                if task == "alarm" and self.doors_not_secured(result):
+                    self.note("network", "alarm: handed to the manager",
+                              "the doors are not confirmed locked")
+                    result.tasks.append(TaskResult(task, "handed to manager"))
+                    continue
                 result.tasks.append(self.run_task(result.job, task))
         except Halted:
             result.stopped = True
@@ -190,6 +185,13 @@ class Network:
                       "comfortable and unlocked, and the alarm stays off")
         self.store.finish_job(result.job)
         return result
+
+    def doors_not_secured(self, result: JobResult) -> bool:
+        """The alarm is never armed on top of a failed or refused locking task."""
+        readings = self.readings()
+        would_arm = not any(may_be_occupied(readings, room) for room in ROOMS)
+        return (would_arm and bool(unmet("locks", readings))
+                and any(t.task == "locks" for t in result.tasks))
 
     def run_task(self, job: str, task: str, needed: set | None = None) -> TaskResult:
         needed = needed or TASK_SKILLS[task]
@@ -258,7 +260,7 @@ class Network:
         # Judged on what the agent was told, so it is blamed only for its own choice.
         for action in proposal.actions:
             safe, why = check_safety(action, readings)
-            if action.kind not in TASK_KINDS[task]:
+            if not in_task(task, action):
                 safe, why = False, f"not part of the {task} task"
             if not safe:
                 self.note("rules", f"blocked: {describe(action)}", why)
@@ -310,7 +312,7 @@ class Network:
             return self.fail(job, chosen, f"{task}: sensors say " + "; ".join(problems))
         self.store.add_participant(job, chosen.id)
         reputation.record_work(self.store, chosen.id, True, f"{task}: confirmed by sensors",
-                               skills_used(task, done) & chosen.skills, job)
+                               TASK_SKILLS[task] & chosen.skills, job)
         self.say(f"  PASSED: {task}, confirmed by the sensors")
         return "passed"
 

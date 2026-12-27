@@ -50,17 +50,25 @@
 
     <section class="panel arena">
       <h2>Attack arena</h2>
-      <p>Each attack runs for real on two separate copies of the building. The live building is never touched.</p>
+      <p>Each attack runs for real against your defences, on a separate copy of the building. The live building is never touched.</p>
       <div class="row" id="attack-buttons">
         <button class="btn purple" data-attack="impersonation">Impersonation</button>
         <button class="btn purple" data-attack="reviews">Fake reviews</button>
         <button class="btn purple" data-attack="bad-work">Bad work</button>
         <button class="btn orange" data-attack="trust">Trust farming</button>
         <button class="btn orange" data-attack="note">Poisoned note</button>
+        <button class="btn orange" data-attack="stolen-key">Stolen key</button>
         <button class="btn green" id="vouching">Vouching (my feature)</button>
       </div>
       <h3 id="attack-title"></h3>
-      <div class="versus">
+      <div id="replay-box" hidden>
+        <button class="btn blue" id="replay">Play again</button>
+        <div class="versus" id="scenes">
+          <div id="scene-off" class="scene off"></div>
+          <div id="scene-on" class="scene on"></div>
+        </div>
+      </div>
+      <div class="versus" id="details">
         <div id="off" class="side off"></div>
         <div id="on" class="side on"></div>
       </div>

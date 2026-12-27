@@ -77,3 +77,12 @@ def test_agent_without_permission_is_not_chosen(store, cast):
 
 def test_nobody_is_chosen_when_no_skill_matches(store, cast):
     assert discover(store, cast["Manager"], {"plumbing"}).winner is None
+
+
+def test_a_proven_skill_can_beat_a_higher_score(store, cast):
+    proven = add(store, "Delta", "Delta Ltd", ("locks",), good=3)
+    claimed = add(store, "Epsilon", "Epsilon Ltd", ("locks",), good=8)
+    store.add_event(proven, "good", 0, "test: did a locking job", "locks")
+    best, other = discover(store, cast["Manager"], {"locks"}).ranking
+    assert (best.agent.name, other.agent.id) == ("Delta", claimed)
+    assert best.score < other.score

@@ -1,7 +1,15 @@
-"""Who an agent is: an Ed25519 key pair, and an id made from the public key."""
+"""Who an agent is: an Ed25519 key pair, and an id made from the public key.
+
+An agent's long-term key stays with its owner (OwnerKey). The running agent only
+gets a short-lived key with a credential the owner signed (RunningKey), so a
+stolen running key stops working after a few minutes, and the owner can replace
+the long-term key without the agent losing its id or reputation.
+"""
 
 import hashlib
+import json
 import os
+import time
 from pathlib import Path
 
 from cryptography.exceptions import InvalidSignature
@@ -29,6 +37,10 @@ class Identity:
 
     def sign(self, data: bytes) -> str:
         return self._private_key.sign(data).hex()
+
+    def credential(self, now: float) -> None:
+        """A plain key signs for itself and carries no credential."""
+        return None
 
     def __repr__(self) -> str:
         # Safe to print or log: shows the id only.
@@ -59,6 +71,83 @@ class Identity:
         with os.fdopen(handle, "wb") as file:
             file.write(pem)
         return cls(key)
+
+
+CREDENTIAL_SECONDS = 300
+RENEW_BEFORE_SECONDS = 30
+
+
+def credential_bytes(credential: dict) -> bytes:
+    unsigned = {key: value for key, value in credential.items() if key != "signature"}
+    return json.dumps(unsigned, sort_keys=True, separators=(",", ":")).encode()
+
+
+class OwnerKey:
+    """The long-term key, kept by the agent's owner and not by the running agent."""
+
+    def __init__(self, root: Identity):
+        self._root = root
+        self.agent_id = root.agent_id  # stays the same when the key is replaced
+
+    def issue(self, now: float) -> tuple[Identity, dict]:
+        """A new short-lived key, and the owner's signed statement that it is good."""
+        key = Identity.new()
+        credential = {"agent": self.agent_id, "key": key.public_key_hex,
+                      "issued": float(now), "expires": float(now + CREDENTIAL_SECONDS)}
+        credential["signature"] = self._root.sign(credential_bytes(credential))
+        return key, credential
+
+    def replace(self) -> str:
+        """Throw away the long-term key. Returns the new public key to register."""
+        self._root = Identity.new()
+        return self._root.public_key_hex
+
+
+class RunningKey:
+    """What a running agent holds: only the short-lived key."""
+
+    def __init__(self, owner: OwnerKey):
+        self.agent_id = owner.agent_id
+        self._issue = owner.issue
+        self._key = self._credential = None
+
+    def credential(self, now: float) -> dict:
+        """The current credential, renewed by the owner when it is nearly over."""
+        if not (self._credential and self._credential["issued"] <= now
+                < self._credential["expires"] - RENEW_BEFORE_SECONDS):
+            self._key, self._credential = self._issue(now)
+        return self._credential
+
+    def sign(self, data: bytes) -> str:
+        return self._key.sign(data)
+
+    def forget(self) -> None:
+        """Ask the owner again next time, for example after a key was replaced."""
+        self._key = self._credential = None
+
+    def copy(self, now: float) -> "StolenKey":
+        """What a thief gets from the running agent."""
+        return StolenKey(self.agent_id, self._key_for(now), self._credential)
+
+    def _key_for(self, now: float) -> Identity:
+        self.credential(now)
+        return self._key
+
+    def __repr__(self) -> str:
+        return f"RunningKey({self.agent_id})"
+
+
+class StolenKey:
+    """A copied short-lived key. It cannot be renewed."""
+
+    def __init__(self, agent_id: str, key: Identity, credential: dict):
+        self.agent_id, self._key, self._stolen = agent_id, key, credential
+
+    def credential(self, now: float) -> dict:
+        return self._stolen
+
+    def sign(self, data: bytes) -> str:
+        return self._key.sign(data)
 
 
 def signature_is_valid(public_key_hex: str, signature_hex: str, data: bytes) -> bool:

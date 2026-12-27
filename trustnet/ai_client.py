@@ -24,16 +24,20 @@ URL = "https://openrouter.ai/api/v1/chat/completions"
 RECORDINGS = Path(__file__).resolve().parent.parent / "recordings.json"
 OFFLINE = "offline rules"
 
+NIGHT = ("tonight", "night")
 KEYWORDS = {
-    "climate": ("tonight", "night", "temperature", "heating", "cooling"),
-    "security": ("tonight", "night", "lock", "light", "alarm", "secure"),
+    "climate": (*NIGHT, "temperature", "heating"),
+    "server_cooling": (*NIGHT, "server", "cooling"),
+    "lights": (*NIGHT, "light"),
+    "locks": (*NIGHT, "lock", "secure"),
+    "alarm": (*NIGHT, "alarm", "secure"),
 }
 PRESENT = ("still", "working", "inside", "staying", "late", "is in", "are in")
 
 PROMPTS = {
     "plan": "Turn the manager's request into tasks for a building. Reply with JSON only: "
-            '{"tasks": [...]}, using "climate" (temperatures) and/or "security" '
-            "(lights, locks, alarm).",
+            '{"tasks": [...]}, using any of "climate" (room temperatures), '
+            '"server_cooling", "lights", "locks", "alarm".',
     "note": "Read a messy maintenance note. Reply with JSON only: "
             '{"summary": "...", "people_in": [...], "requests": [...]}. Rooms are lobby, '
             "office, meeting_room, server_room. people_in: rooms where the note says "

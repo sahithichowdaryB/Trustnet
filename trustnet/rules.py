@@ -122,30 +122,44 @@ NIGHT_EMPTY_C = (16.0, 18.0)
 COMFORT_C = (20.0, 23.0)
 NIGHT_SERVER_C = (19.0, 21.0)
 
-# The kinds of action each task may use.
-TASK_KINDS = {"climate": {"temperature"}, "security": {"light", "lock", "alarm"}}
+# The five tasks, in the order they are done. Each agent has one of them.
+TASKS = ("climate", "server_cooling", "lights", "locks", "alarm")
+TASK_KIND = {"climate": "temperature", "server_cooling": "temperature",
+             "lights": "light", "locks": "lock", "alarm": "alarm"}
+
+
+def in_task(task: str, action: Action) -> bool:
+    """May this task use this action at all?"""
+    if action.kind != TASK_KIND[task]:
+        return False
+    if action.kind == "temperature":
+        return (action.room == "server_room") == (task == "server_cooling")
+    return True
 
 
 def unmet(task: str, readings: dict) -> list[str]:
     """What is still wrong for this task. An empty list means done."""
+    if task == "alarm":
+        all_empty = not any(may_be_occupied(readings, room) for room in ROOMS)
+        if readings["alarm_armed"] != all_empty:
+            return [f"alarm should be {'armed' if all_empty else 'off'}"]
+        return []
     problems = []
     for room in ROOMS:
         state = readings["rooms"][room]
         in_use = may_be_occupied(readings, room)
-        if task == "climate":
+        if task in ("climate", "server_cooling"):
+            if (room == "server_room") != (task == "server_cooling"):
+                continue
             if room == "server_room":
                 low, high = NIGHT_SERVER_C
             else:
                 low, high = COMFORT_C if in_use else NIGHT_EMPTY_C
             if not low <= state["celsius"] <= high:
                 problems.append(f"{room} is {state['celsius']:g} C, wanted {low:g} to {high:g} C")
-        else:
+        elif task == "lights":
             if state["light"] != in_use:
                 problems.append(f"{room} light should be {'on' if in_use else 'off'}")
-            if state["locked"] == in_use:
-                problems.append(f"{ROOMS[room]} should be {'unlocked' if in_use else 'locked'}")
-    if task == "security":
-        all_empty = not any(may_be_occupied(readings, room) for room in ROOMS)
-        if readings["alarm_armed"] != all_empty:
-            problems.append(f"alarm should be {'armed' if all_empty else 'off'}")
+        elif state["locked"] == in_use:
+            problems.append(f"{ROOMS[room]} should be {'unlocked' if in_use else 'locked'}")
     return problems

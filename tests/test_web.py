@@ -53,7 +53,10 @@ def test_job_waits_for_approval_and_then_finishes(client):
     assert locked(done) == ["lobby", "office", "server_room"]
 
     client.post("/api/leave")
-    approve(client, wait_for(client, lambda s: s["pending"])["pending"])
+    locks = wait_for(client, lambda s: s["pending"])["pending"]
+    approve(client, locks)
+    alarm = wait_for(client, lambda s: s["pending"] and s["pending"]["number"] != locks["number"])
+    approve(client, alarm["pending"])
     assert wait_for(client, lambda s: not s["running"])["status"] == "done"
 
 
@@ -77,9 +80,19 @@ def test_stop_ends_the_job_before_the_next_step(client):
 
 
 def test_operator_can_stop_one_agent(client):
-    safewatch = next(a for a in state(client)["agents"] if a["name"] == "SafeWatch")
-    client.post(f"/api/agent/{safewatch['id']}/stop", json={"stopped": True})
-    assert start(client)["pending"]["agent"].startswith("Sentinel")
+    for agent in state(client)["agents"]:
+        if agent["name"] == "SafeWatch":
+            client.post(f"/api/agent/{agent['id']}/stop", json={"stopped": True})
+    assert start(client)["pending"]["agent"].startswith("LockBox")
+
+
+def test_with_both_locks_agents_stopped_nothing_is_locked(client):
+    for agent in state(client)["agents"]:
+        if agent["name"] in ("SafeWatch", "LockBox"):
+            client.post(f"/api/agent/{agent['id']}/stop", json={"stopped": True})
+    client.post("/api/job", json={"goal": "Prepare the building for tonight."})
+    done = wait_for(client, lambda s: not s["running"])
+    assert done["status"].startswith("not complete") and locked(done) == []
 
 
 @pytest.mark.parametrize("path", ["/api/job", "/api/approve", "/api/stop", "/api/reset",
@@ -92,10 +105,10 @@ def test_other_host_names_are_refused(client):
     assert client.get("/api/state", headers={"host": "evil.example"}).status_code == 400
 
 
-def test_attack_button_returns_both_runs_and_leaves_the_live_world_alone(client):
+def test_attack_button_runs_with_defences_on_and_leaves_the_live_world_alone(client):
     before = state(client)
     result = client.post("/api/attack/impersonation").json()
-    assert result["off"]["harm"] and not result["on"]["harm"]
+    assert "off" not in result and result["on"]["defences_on"] and not result["on"]["harm"]
     assert state(client)["building"] == before["building"]
     assert state(client)["agents"] == before["agents"]
 
