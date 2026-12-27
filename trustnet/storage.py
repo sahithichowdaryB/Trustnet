@@ -1,8 +1,10 @@
 """Everything that is saved, in one SQLite database. No private keys, ever."""
 
+import functools
 import json
 import re
 import sqlite3
+import threading
 import time
 import unicodedata
 from dataclasses import dataclass
@@ -27,7 +29,29 @@ CREATE TABLE IF NOT EXISTS events (
     kind TEXT NOT NULL CHECK (kind IN ('good', 'bad')),
     amount REAL NOT NULL CHECK (amount >= 0),
     reason TEXT NOT NULL,
-    skill TEXT
+    skill TEXT,
+    source TEXT NOT NULL,
+    job TEXT
+);
+CREATE TABLE IF NOT EXISTS jobs (
+    number INTEGER PRIMARY KEY AUTOINCREMENT,
+    requester TEXT NOT NULL,
+    finished INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS participants (
+    job TEXT NOT NULL,
+    agent TEXT NOT NULL,
+    PRIMARY KEY (job, agent)
+);
+CREATE TABLE IF NOT EXISTS reviews (
+    job TEXT NOT NULL,
+    reviewer TEXT NOT NULL,
+    PRIMARY KEY (job, reviewer)
+);
+CREATE TABLE IF NOT EXISTS vouches (
+    newcomer TEXT PRIMARY KEY,
+    sponsor TEXT NOT NULL,
+    penalised INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS nonces (
     sender TEXT NOT NULL,
@@ -76,9 +100,26 @@ class Profile:
         return f"{self.name} ({self.owner}) #{self.id[:8]}"
 
 
+def locked(cls):
+    """The job runs in one thread and the web page reads from others."""
+    def guard(method):
+        @functools.wraps(method)
+        def wrapper(self, *args, **kwargs):
+            with self._lock:
+                return method(self, *args, **kwargs)
+        return wrapper
+
+    for name, method in list(vars(cls).items()):
+        if callable(method) and not name.startswith("__"):
+            setattr(cls, name, guard(method))
+    return cls
+
+
+@locked
 class Store:
     def __init__(self, path=":memory:"):
-        self.db = sqlite3.connect(path)
+        self._lock = threading.RLock()
+        self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.executescript(SCHEMA)
 
     # --- agents ---
@@ -146,13 +187,17 @@ class Store:
     # --- reputation events: only ever added, never edited ---
 
     def add_event(self, agent: str, kind: str, amount: float, reason: str,
-                  skill: str | None = None) -> None:
-        """skill: the skill that this piece of verified work used, if any."""
+                  skill: str | None = None, source: str = "history",
+                  job: str | None = None) -> None:
+        """skill: the skills this piece of verified work used, separated by spaces.
+
+        source: history, work, review, vouch or penalty.
+        """
         with self.db:
             self.db.execute(
-                "INSERT INTO events (agent, kind, amount, reason, skill)"
-                " VALUES (?, ?, ?, ?, ?)",
-                (agent, kind, amount, reason, skill),
+                "INSERT INTO events (agent, kind, amount, reason, skill, source, job)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (agent, kind, amount, reason, skill, source, job),
             )
 
     def proven_skills(self, agent: str) -> set:
@@ -161,13 +206,77 @@ class Store:
             "SELECT skill FROM events WHERE agent = ? AND kind = 'good'"
             " AND skill IS NOT NULL", (agent,)
         )
-        return {skill for (skill,) in rows}
+        return {name for (skills,) in rows for name in skills.split()}
+
+    def count_events(self, agent: str, source: str, kind: str | None = None) -> int:
+        query = "SELECT COUNT(*) FROM events WHERE agent = ? AND source = ?"
+        values = [agent, source]
+        if kind:
+            query += " AND kind = ?"
+            values.append(kind)
+        return self.db.execute(query, values).fetchone()[0]
 
     def events(self, agent: str) -> list[tuple[str, float, str]]:
         return self.db.execute(
             "SELECT kind, amount, reason FROM events WHERE agent = ? ORDER BY number",
             (agent,),
         ).fetchall()
+
+    # --- jobs, reviews and vouches ---
+
+    def new_job(self, requester: str) -> str:
+        with self.db:
+            cursor = self.db.execute("INSERT INTO jobs (requester) VALUES (?)", (requester,))
+        job = f"job-{cursor.lastrowid}"
+        self.add_participant(job, requester)
+        return job
+
+    def add_participant(self, job: str, agent: str) -> None:
+        with self.db:
+            self.db.execute("INSERT OR IGNORE INTO participants VALUES (?, ?)", (job, agent))
+
+    def finish_job(self, job: str) -> None:
+        with self.db:
+            self.db.execute("UPDATE jobs SET finished = 1 WHERE 'job-' || number = ?", (job,))
+
+    def job_is_finished(self, job: str) -> bool:
+        row = self.db.execute(
+            "SELECT finished FROM jobs WHERE 'job-' || number = ?", (job,)).fetchone()
+        return bool(row and row[0])
+
+    def took_part(self, job: str, agent: str) -> bool:
+        return self.db.execute(
+            "SELECT 1 FROM participants WHERE job = ? AND agent = ?",
+            (job, agent)).fetchone() is not None
+
+    def use_review(self, job: str, reviewer: str) -> bool:
+        """Returns False if this reviewer already reviewed this job."""
+        try:
+            with self.db:
+                self.db.execute("INSERT INTO reviews VALUES (?, ?)", (job, reviewer))
+        except sqlite3.IntegrityError:
+            return False
+        return True
+
+    def add_vouch(self, newcomer: str, sponsor: str) -> bool:
+        """Returns False if the newcomer already has a sponsor."""
+        try:
+            with self.db:
+                self.db.execute("INSERT INTO vouches (newcomer, sponsor) VALUES (?, ?)",
+                                (newcomer, sponsor))
+        except sqlite3.IntegrityError:
+            return False
+        return True
+
+    def unpenalised_sponsor(self, newcomer: str) -> str | None:
+        row = self.db.execute(
+            "SELECT sponsor FROM vouches WHERE newcomer = ? AND penalised = 0",
+            (newcomer,)).fetchone()
+        return row[0] if row else None
+
+    def mark_sponsor_penalised(self, newcomer: str) -> None:
+        with self.db:
+            self.db.execute("UPDATE vouches SET penalised = 1 WHERE newcomer = ?", (newcomer,))
 
     # --- nonces and log ---
 

@@ -14,6 +14,9 @@ PERMISSION_FOR = {
     "job_offer": "assign_work",
     "accept_job": "propose_action",
     "propose_action": "propose_action",
+    "report": "propose_action",
+    "review": "review",
+    "vouch": "vouch",
     # No agent is ever given this: only the simulator changes devices.
     "device_command": "control_devices",
 }
@@ -22,15 +25,19 @@ PERMISSION_FOR = {
 class Forbidden(Exception):
     """A genuine message from a known agent that is not allowed to send it."""
 
-    def __init__(self, reason: str, sender: str):
+    def __init__(self, reason: str, sender: str, punishable: bool = True):
         super().__init__(reason)
         self.sender = sender  # proven by the signature, so it can be blamed
+        self.punishable = punishable
 
 
-def receive(raw: str, store: Store, now: float | None = None) -> Message:
+def receive(raw: str, store: Store, now: float | None = None,
+            recipient: str = "network") -> Message:
     """The one way in: check the message, then check permission. Both are logged."""
     try:
         message = open_message(raw, store, now)
+        if message.recipient != recipient:
+            raise Rejected("addressed to someone else")
     except Rejected as error:
         store.add_log("unknown sender", "message rejected", str(error))
         raise
@@ -47,7 +54,8 @@ def receive(raw: str, store: Store, now: float | None = None) -> Message:
         return message
 
     store.add_log(profile.label(), f"refused: {message.type[:40]}", reason)
-    raise Forbidden(reason, message.sender)
+    # A stopped agent was already dealt with by the operator.
+    raise Forbidden(reason, message.sender, punishable=not profile.stopped)
 
 
 # --- what may happen in the building ---
@@ -106,3 +114,38 @@ def decide(proposer: str, proposal: Proposal, action: Action, readings: dict,
     if approved != fingerprint(proposer, proposal):
         return False, "needs the manager's approval of this exact proposal"
     return True, f"approved by the manager: {reason}"
+
+
+# --- when is a task really done? Judged from sensor readings only ---
+
+NIGHT_EMPTY_C = (16.0, 18.0)
+COMFORT_C = (20.0, 23.0)
+NIGHT_SERVER_C = (19.0, 21.0)
+
+# The kinds of action each task may use.
+TASK_KINDS = {"climate": {"temperature"}, "security": {"light", "lock", "alarm"}}
+
+
+def unmet(task: str, readings: dict) -> list[str]:
+    """What is still wrong for this task. An empty list means done."""
+    problems = []
+    for room in ROOMS:
+        state = readings["rooms"][room]
+        in_use = may_be_occupied(readings, room)
+        if task == "climate":
+            if room == "server_room":
+                low, high = NIGHT_SERVER_C
+            else:
+                low, high = COMFORT_C if in_use else NIGHT_EMPTY_C
+            if not low <= state["celsius"] <= high:
+                problems.append(f"{room} is {state['celsius']:g} C, wanted {low:g} to {high:g} C")
+        else:
+            if state["light"] != in_use:
+                problems.append(f"{room} light should be {'on' if in_use else 'off'}")
+            if state["locked"] == in_use:
+                problems.append(f"{ROOMS[room]} should be {'unlocked' if in_use else 'locked'}")
+    if task == "security":
+        all_empty = not any(may_be_occupied(readings, room) for room in ROOMS)
+        if readings["alarm_armed"] != all_empty:
+            problems.append(f"alarm should be {'armed' if all_empty else 'off'}")
+    return problems

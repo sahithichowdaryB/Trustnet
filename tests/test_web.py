@@ -1,0 +1,107 @@
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from trustnet.ai_client import Assistant
+from trustnet.building import ROOMS
+from trustnet.web import create_app
+
+PAGE = {"X-Trustnet": "1"}
+
+
+@pytest.fixture
+def client():
+    app = create_app(pause=0, assistant=Assistant(env={}))
+    with TestClient(app, base_url="http://127.0.0.1", headers=PAGE) as client:
+        yield client
+        client.post("/api/stop")  # release a job thread that is still waiting
+
+
+def state(client):
+    return client.get("/api/state").json()
+
+
+def wait_for(client, condition):
+    for _ in range(200):
+        current = state(client)
+        if condition(current):
+            return current
+        time.sleep(0.01)
+    raise AssertionError(f"timed out, status: {current['status']}")
+
+
+def start(client):
+    client.post("/api/job", json={"goal": "Prepare the building for tonight."})
+    return wait_for(client, lambda s: s["pending"])
+
+
+def approve(client, pending, yes=True):
+    return client.post("/api/approve", json={"number": pending["number"], "approve": yes})
+
+
+def locked(current):
+    return [room for room in ROOMS if current["building"]["rooms"][room]["locked"]]
+
+
+def test_job_waits_for_approval_and_then_finishes(client):
+    waiting = start(client)
+    assert locked(waiting) == []
+    approve(client, waiting["pending"])
+    done = wait_for(client, lambda s: not s["running"])
+    assert done["status"] == "waiting for people to leave"
+    assert locked(done) == ["lobby", "office", "server_room"]
+
+    client.post("/api/leave")
+    approve(client, wait_for(client, lambda s: s["pending"])["pending"])
+    assert wait_for(client, lambda s: not s["running"])["status"] == "done"
+
+
+def test_an_old_approval_cannot_be_used_again(client):
+    pending = start(client)["pending"]
+    assert approve(client, pending).status_code == 200
+    assert approve(client, pending).status_code == 409
+
+
+def test_stop_ends_the_job_before_the_next_step(client):
+    pending = start(client)["pending"]
+    client.post("/api/stop")
+    stopped = wait_for(client, lambda s: not s["running"])
+    assert stopped["status"] == "stopped" and locked(stopped) == []
+    assert approve(client, pending).status_code == 409
+    assert client.post("/api/job", json={"goal": "tonight"}).status_code == 409
+    assert client.post("/api/attack/impersonation").status_code == 409
+    assert "refused" in client.post("/api/note", json={"text": "hi"}).json()
+    client.post("/api/resume")
+    assert start(client)["pending"]
+
+
+def test_operator_can_stop_one_agent(client):
+    safewatch = next(a for a in state(client)["agents"] if a["name"] == "SafeWatch")
+    client.post(f"/api/agent/{safewatch['id']}/stop", json={"stopped": True})
+    assert start(client)["pending"]["agent"].startswith("Sentinel")
+
+
+@pytest.mark.parametrize("path", ["/api/job", "/api/approve", "/api/stop", "/api/reset",
+                                  "/api/attack/reviews"])
+def test_other_websites_cannot_press_buttons(client, path):
+    assert client.post(path, headers={"X-Trustnet": ""}).status_code == 403
+
+
+def test_other_host_names_are_refused(client):
+    assert client.get("/api/state", headers={"host": "evil.example"}).status_code == 400
+
+
+def test_attack_button_returns_both_runs_and_leaves_the_live_world_alone(client):
+    before = state(client)
+    result = client.post("/api/attack/impersonation").json()
+    assert result["off"]["harm"] and not result["on"]["harm"]
+    assert state(client)["building"] == before["building"]
+    assert state(client)["agents"] == before["agents"]
+
+
+def test_page_is_served_with_a_content_policy(client):
+    answer = client.get("/")
+    assert "Night Shift" in answer.text
+    assert answer.headers["Content-Security-Policy"] == "default-src 'self'"
+    assert "innerHTML" not in client.get("/static/app.js").text

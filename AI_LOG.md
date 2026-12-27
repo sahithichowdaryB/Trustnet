@@ -81,3 +81,53 @@ My decision: I dropped the practice change per stage that I had first asked for.
 AI mistake, found by running the tests: it tightened the allowed characters in
 names but left an old test name containing "!", so one test failed. The test name
 was changed; the rule was kept.
+
+## Building version, Stages 3 to 5: job, reputation, attacks (27 Dec)
+
+I asked the AI to build all three stages without stopping ("run to 5"). I did not
+review them stage by stage.
+
+Used for: the offline job flow, reviews, vouching, the attacks and their tests.
+
+Choices the AI made, for me to check:
+- A third security agent (Watchman), so that three attempts are possible. One old
+  test now expects three security candidates instead of two.
+- The night temperature targets and the other assumptions added to DESIGN.md.
+- The trust attack uses made-up skills ("blinds", "curtains") to win easy jobs.
+
+AI mistake, found by the AI while reviewing its own code: stopping an agent during
+a task would have counted as that agent's failed work. Fixed, with a test.
+
+Result to report honestly: the trust attack partly gets through (see DESIGN.md).
+
+## Building version, Stages 6 to 8: web page, AI modes, documents (27 Dec)
+
+I asked the AI to build all three stages without stopping ("run to 8"), with a
+visually appealing Roblox-like look and graphics. I did not review them stage by
+stage.
+
+Used for: the Stop button, web server, page and drawings, the AI client, the
+maintenance-note test, README, DESIGN.md and tests.
+
+Choices the AI made, for me to check:
+- An original blocky toy style with its own robot characters. It does not use
+  Roblox's name, logo or characters.
+- A note can only add caution about a room; nothing it asks for is carried out.
+- A fifth attack button for the poisoned note, using a hand-written reply that
+  obeys it, labelled as not AI.
+
+Not done: no model was chosen and live AI was never called, because no key was
+set. There are no recorded answers.
+
+The paper: a helper agent read the abstract and the first part of the HTML
+version; the rest only as a summary. I still need to read it myself.
+
+## After checking against the official problem statement (27 Dec)
+
+The AI compared the project with the hackathon PDF and found gaps in its own
+work: permissions were not shown on the page, vouching was not visible, and the
+one-page document lacked required parts. Fixed: permissions on agent cards, a
+vouching demo, a rewritten DESIGN.md and a new PAPER.md.
+
+The AI then read the paper's HTML version itself (building example, safety and
+research sections) to write PAPER.md. I still need to read it myself.

@@ -31,15 +31,15 @@ def test_only_good_work_proves_a_skill(store, cast):
     assert store.proven_skills(cast["NordAir"]) == {"temperature", "server_cooling"}
 
 
-def test_each_subtask_has_two_candidates_and_reasons(store, cast):
-    for needed, first, second in ((CLIMATE_SKILLS, "EcoTemp", "NordAir"),
-                                  (SECURITY_SKILLS, "SafeWatch", "Sentinel")):
+def test_each_subtask_has_several_candidates_and_reasons(store, cast):
+    for needed, order in ((CLIMATE_SKILLS, ["EcoTemp", "NordAir"]),
+                          (SECURITY_SKILLS, ["SafeWatch", "Sentinel", "Watchman"])):
         result = discover(store, cast[BUILDING_AGENT], needed)
-        assert [c.agent.name for c in result.ranking] == [first, second]
+        assert [c.agent.name for c in result.ranking] == order
         assert result.ranking[0].reason.startswith("chosen")
 
 
 def test_proven_skills_can_beat_a_higher_score(store, cast):
-    best, other = discover(store, cast[BUILDING_AGENT], SECURITY_SKILLS).ranking
+    best, other = discover(store, cast[BUILDING_AGENT], SECURITY_SKILLS).ranking[:2]
     assert (best.agent.name, best.match, other.match) == ("SafeWatch", 4, 3.5)
     assert best.score < other.score
