@@ -30,6 +30,15 @@
         <strong id="status" class="status"></strong>
         <button id="leave" class="btn blue">Everyone goes home</button>
       </div>
+      <div id="replay-box" hidden>
+        <div class="row">
+          <strong id="replay-title" class="status"></strong>
+          <button id="replay" class="btn blue" type="button">Play again</button>
+          <button id="live" class="btn grey" type="button">Back to live</button>
+        </div>
+        <div id="tracker" class="tracker"></div>
+        <p id="speech" class="speech"></p>
+      </div>
       <div class="stage">
       <svg id="floor" viewBox="0 0 820 620" role="img" aria-label="Floor plan of the simulated building"></svg>
       <div id="approval" class="approval" hidden>
@@ -39,6 +48,11 @@
         <button id="approve" class="btn green">Approve</button>
         <button id="reject" class="btn red">Reject</button>
       </div>
+      </div>
+      <div id="replay-after" hidden>
+        <p id="stamp" class="stamp"></p>
+        <div id="meters"></div>
+        <div id="inspector" class="inspector"></div>
       </div>
       <form id="note" class="row">
         <label for="note-text">Maintenance note</label>
@@ -50,34 +64,21 @@
 
     <section class="panel arena">
       <h2>Attack arena</h2>
-      <p>Each attack runs for real against your defences, on a separate copy of the building. The live building is never touched.</p>
+      <p>Each attack runs for real against your defences, on your live agents. Scores, attackers and the log stay; the building goes back to the evening start. Press New world to wipe it all.</p>
       <div class="row" id="attack-buttons">
         <button class="btn purple" data-attack="impersonation">Impersonation</button>
         <button class="btn purple" data-attack="reviews">Fake reviews</button>
         <button class="btn purple" data-attack="bad-work">Bad work</button>
-        <button class="btn orange" data-attack="trust">Trust farming</button>
-        <button class="btn orange" data-attack="note">Poisoned note</button>
-        <button class="btn orange" data-attack="stolen-key">Stolen key</button>
-        <button class="btn green" id="vouching">Vouching (my feature)</button>
       </div>
       <h3 id="attack-title"></h3>
-      <div id="replay-box" hidden>
-        <button class="btn blue" id="replay">Play again</button>
-        <div class="versus" id="scenes">
-          <div id="scene-off" class="scene off"></div>
-          <div id="scene-on" class="scene on"></div>
-        </div>
-      </div>
-      <div class="versus" id="details">
-        <div id="off" class="side off"></div>
-        <div id="on" class="side on"></div>
-      </div>
+      <div id="steps" class="side"></div>
     </section>
+
+    <section class="panel"><h2>Why they were chosen</h2><div id="discovery"><p>Press GO to start a job.</p></div></section>
     </div>
 
     <aside>
       <section class="panel"><h2>Agents</h2><div id="agents"></div></section>
-      <section class="panel"><h2>Why they were chosen</h2><div id="discovery"><p>Press GO to start a job.</p></div></section>
       <section class="panel"><h2>Live log</h2><ol id="log"></ol></section>
     </aside>
   </main>

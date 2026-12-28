@@ -25,3 +25,10 @@ def guard(store):
 @pytest.fixture
 def attacker(store):
     return registered(store, "Attacker")
+
+
+@pytest.fixture(autouse=True)
+def no_real_ai(monkeypatch):
+    """A key exported in the terminal must never make the tests spend money."""
+    for name in ("ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"):
+        monkeypatch.delenv(name, raising=False)

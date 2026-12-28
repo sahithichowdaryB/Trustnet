@@ -159,3 +159,25 @@ handed to the manager even with someone inside. The AI fixed it.
 I then asked whether backups would score better. The AI recommended a second agent
 for the locks only, so that reputation can change who is chosen. I agreed, and it
 added LockBox.
+
+I asked for a score per skill, and for the page's attacks to run on the live world.
+The AI built both. While doing it, it found that easy jobs were recorded as locks
+work, and that a customer who adds "locks" to an easy job still gets through.
+
+I asked for the attack animations to play on the main building map instead of in a
+separate scene. The AI moved them there and removed the separate scene.
+
+I asked to remove every attack except impersonation, fake reviews and bad work.
+The AI removed trust farming, the poisoned note and the stolen key, and kept the
+two weaknesses they had shown written in DESIGN.md.
+
+I asked for other features, then had the AI remove vouching and add a minimum score
+for risky work (locks and alarm). The AI suggested the idea. It pointed out that an
+agent below the minimum has no way to earn its way back.
+
+I asked to use a Claude key. The AI added direct Claude support with Anthropic's
+SDK, tested against a fake server only, and stopped tests from reading real keys.
+
+I added my Claude key. Claude Haiku 5.5 planned a job and explained the choices in
+the running app. I also asked for a tidier layout; the AI moved "Why they were
+chosen" under the attack arena.

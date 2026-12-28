@@ -49,11 +49,6 @@ CREATE TABLE IF NOT EXISTS reviews (
     reviewer TEXT NOT NULL,
     PRIMARY KEY (job, reviewer)
 );
-CREATE TABLE IF NOT EXISTS vouches (
-    newcomer TEXT PRIMARY KEY,
-    sponsor TEXT NOT NULL,
-    penalised INTEGER NOT NULL DEFAULT 0
-);
 CREATE TABLE IF NOT EXISTS nonces (
     sender TEXT NOT NULL,
     nonce TEXT NOT NULL,
@@ -183,9 +178,6 @@ class Store:
     def set_permissions(self, some_id: str, permissions) -> None:
         self._update("permissions", json.dumps(sorted(permissions)), some_id)
 
-    def set_owner(self, some_id: str, owner: str) -> None:
-        self._update("owner", owner, some_id)
-
     def set_trusted(self, some_id: str, trusted: bool) -> None:
         self._update("trusted", int(trusted), some_id)
 
@@ -204,7 +196,7 @@ class Store:
                   job: str | None = None) -> None:
         """skill: the skills this piece of verified work used, separated by spaces.
 
-        source: history, work, review, vouch or penalty.
+        source: history, work, review or penalty.
         """
         with self.db:
             self.db.execute(
@@ -229,13 +221,25 @@ class Store:
             values.append(kind)
         return self.db.execute(query, values).fetchone()[0]
 
-    def events(self, agent: str) -> list[tuple[str, float, str]]:
-        return self.db.execute(
-            "SELECT kind, amount, reason FROM events WHERE agent = ? ORDER BY number",
+    def events(self, agent: str, skills=None) -> list[tuple[str, float, str]]:
+        """With skills: success counts only if it used one of them, or was tied to
+        no skill. Failures always count."""
+        rows = self.db.execute(
+            "SELECT kind, amount, reason, skill FROM events WHERE agent = ? ORDER BY number",
             (agent,),
         ).fetchall()
+        return [(kind, amount, reason) for kind, amount, reason, used in rows
+                if skills is None or kind == "bad" or used is None
+                or set(used.split()) & set(skills)]
 
-    # --- jobs, reviews and vouches ---
+    def work_skills(self, job: str, agent: str) -> str | None:
+        """The skills this agent's verified work on this job used."""
+        row = self.db.execute(
+            "SELECT skill FROM events WHERE job = ? AND agent = ? AND source = 'work'"
+            " AND skill IS NOT NULL", (job, agent)).fetchone()
+        return row[0] if row else None
+
+    # --- jobs and reviews ---
 
     def new_job(self, requester: str) -> str:
         with self.db:
@@ -270,26 +274,6 @@ class Store:
         except sqlite3.IntegrityError:
             return False
         return True
-
-    def add_vouch(self, newcomer: str, sponsor: str) -> bool:
-        """Returns False if the newcomer already has a sponsor."""
-        try:
-            with self.db:
-                self.db.execute("INSERT INTO vouches (newcomer, sponsor) VALUES (?, ?)",
-                                (newcomer, sponsor))
-        except sqlite3.IntegrityError:
-            return False
-        return True
-
-    def unpenalised_sponsor(self, newcomer: str) -> str | None:
-        row = self.db.execute(
-            "SELECT sponsor FROM vouches WHERE newcomer = ? AND penalised = 0",
-            (newcomer,)).fetchone()
-        return row[0] if row else None
-
-    def mark_sponsor_penalised(self, newcomer: str) -> None:
-        with self.db:
-            self.db.execute("UPDATE vouches SET penalised = 1 WHERE newcomer = ?", (newcomer,))
 
     # --- nonces and log ---
 

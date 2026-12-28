@@ -105,12 +105,14 @@ def test_other_host_names_are_refused(client):
     assert client.get("/api/state", headers={"host": "evil.example"}).status_code == 400
 
 
-def test_attack_button_runs_with_defences_on_and_leaves_the_live_world_alone(client):
-    before = state(client)
-    result = client.post("/api/attack/impersonation").json()
-    assert "off" not in result and result["on"]["defences_on"] and not result["on"]["harm"]
-    assert state(client)["building"] == before["building"]
-    assert state(client)["agents"] == before["agents"]
+def test_attack_button_runs_with_defences_on_and_leaves_its_mark(client):
+    answer = client.post("/api/attack/impersonation").json()
+    assert set(answer) == {"title", "run"} and answer["run"]["harm"] == []
+    now = state(client)
+    assert any(a["name"] == "QuickFix Security" for a in now["agents"])
+    assert locked(now) == [] and not now["building"]["alarm_armed"]  # back to the start
+    client.post("/api/reset")
+    assert not any(a["name"] == "QuickFix Security" for a in state(client)["agents"])
 
 
 def test_page_is_served_with_a_content_policy(client):
@@ -118,3 +120,27 @@ def test_page_is_served_with_a_content_policy(client):
     assert "Night Shift" in answer.text
     assert answer.headers["Content-Security-Policy"] == "default-src 'self'"
     assert "innerHTML" not in client.get("/static/app.js").text
+
+
+def test_an_attack_changes_the_live_world_and_the_next_job_follows(client):
+    post = client.post("/api/attack/bad-work")
+    assert post.status_code == 200
+    now = state(client)
+    scores = {a["name"]: a["score"] for a in now["agents"]}
+    assert scores["SafeWatch"] < scores["LockBox"] and locked(now) == []
+    assert start(client)["pending"]["agent"].startswith("LockBox")
+
+
+@pytest.mark.parametrize("name", ["impersonation", "reviews", "bad-work"])
+def test_every_attack_can_run_twice_live_and_a_job_still_works(client, name):
+    for _ in range(2):
+        assert client.post(f"/api/attack/{name}").status_code == 200
+    client.post("/api/job", json={"goal": "Prepare the building for tonight."})
+    # After bad work twice, no locks agent qualifies, so nothing is left to approve.
+    now = wait_for(client, lambda s: s["pending"] or not s["running"])
+    assert bool(now["pending"]) == (name != "bad-work")
+
+
+def test_no_attack_while_a_job_is_running(client):
+    start(client)
+    assert client.post("/api/attack/reviews").status_code == 409

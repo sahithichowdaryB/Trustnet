@@ -16,7 +16,6 @@ PERMISSION_FOR = {
     "propose_action": "propose_action",
     "report": "propose_action",
     "review": "review",
-    "vouch": "vouch",
     # No agent is ever given this: only the simulator changes devices.
     "device_command": "control_devices",
 }
@@ -123,6 +122,10 @@ COMFORT_C = (20.0, 23.0)
 NIGHT_SERVER_C = (19.0, 21.0)
 
 # The five tasks, in the order they are done. Each agent has one of them.
+# Work on the doors and the alarm needs a skill that is proven, with this score for it.
+RISKY_SKILLS = {"locks", "alarm"}
+MINIMUM_RISKY_SCORE = 60
+
 TASKS = ("climate", "server_cooling", "lights", "locks", "alarm")
 TASK_KIND = {"climate": "temperature", "server_cooling": "temperature",
              "lights": "light", "locks": "lock", "alarm": "alarm"}

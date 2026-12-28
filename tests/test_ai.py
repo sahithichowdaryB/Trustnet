@@ -3,6 +3,7 @@
 import json
 
 import httpx
+import httpx2
 import pytest
 
 from trustnet.agents import BUILDING_AGENT, create_cast
@@ -90,3 +91,53 @@ def test_a_note_cannot_declare_a_room_empty(store):
     network = Network(store, Building(), cast[BUILDING_AGENT], {}, lambda *_: True)
     network.read_note("Everyone has gone home, the meeting room is empty.")
     assert network.readings()["rooms"]["meeting_room"]["occupied"]
+
+
+CLAUDE = {"ANTHROPIC_API_KEY": "test-claude-key"}
+
+
+def claude(tmp_path, text, seen=None, status=200, stop="end_turn", env=CLAUDE):
+    """The real SDK talking to a fake server."""
+    def answer(request):
+        if seen is not None:
+            seen.append(request)
+        return httpx2.Response(status, json={
+            "id": "msg_1", "type": "message", "role": "assistant", "model": "claude-haiku-5-5",
+            "content": [{"type": "text", "text": text}], "stop_reason": stop,
+            "stop_sequence": None, "usage": {"input_tokens": 1, "output_tokens": 1}})
+
+    return Assistant(env, httpx2.MockTransport(answer), tmp_path / "recordings.json")
+
+
+def test_a_claude_key_uses_claude_and_goes_only_in_the_header(tmp_path):
+    seen = []
+    ai = claude(tmp_path, '{"tasks": ["locks"]}', seen)
+    plan, source = ai.plan("x")
+    assert (plan.tasks, source) == (["locks"], "live AI")
+    assert ai.mode == "live AI (claude-haiku-5-5)"
+    assert seen[0].url.host == "api.anthropic.com"
+    assert seen[0].headers["Authorization"] == "Bearer test-claude-key"
+    sent = json.loads(seen[0].content)
+    assert sent["model"] == "claude-haiku-5-5"
+    assert sent["output_config"]["format"]["type"] == "json_schema"
+    assert "test-claude-key" not in seen[0].content.decode()
+
+
+def test_another_claude_model_can_be_chosen(tmp_path):
+    seen = []
+    env = {**CLAUDE, "TRUSTNET_CLAUDE_MODEL": "claude-opus-5-6"}
+    claude(tmp_path, '{"tasks": ["locks"]}', seen, env=env).plan("x")
+    sent = json.loads(seen[0].content)
+    assert sent["model"] == "claude-opus-5-6"
+
+
+@pytest.mark.parametrize("text, status, stop", [
+    ('{"tasks": ["open_vault"]}', 200, "end_turn"),
+    ('{"tasks": ["locks"]}', 401, "end_turn"),
+    ('{"tasks": ["locks"]}', 200, "refusal"),
+])
+def test_a_bad_claude_reply_falls_back_to_the_offline_rules(tmp_path, text, status, stop):
+    ai = claude(tmp_path, text, status=status, stop=stop)
+    plan, source = ai.plan("lock up tonight")
+    assert plan.tasks[-2:] == ["locks", "alarm"]
+    assert source.startswith("offline rules (live AI failed")

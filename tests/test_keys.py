@@ -19,6 +19,20 @@ def safewatch(store):
     return owners[running.agent_id], running
 
 
+class Thief:
+    """Holds a copy of a running agent's short-lived key. It cannot renew it."""
+
+    def __init__(self, running, at):
+        self.agent_id, self.stolen = running.agent_id, running.credential(at)
+        self.key = running._key
+
+    def credential(self, now):
+        return self.stolen
+
+    def sign(self, data):
+        return self.key.sign(data)
+
+
 def send(key, at):
     return create_message(key, "network", "report", {}, now=at)
 
@@ -30,7 +44,7 @@ def test_running_key_is_accepted_and_renews_itself(store, safewatch):
 
 
 def test_stolen_running_key_expires(store, safewatch):
-    stolen = safewatch[1].copy(NOW)
+    stolen = Thief(safewatch[1], NOW)
     assert open_message(send(stolen, NOW + 10), store, now=NOW + 10)
     later = NOW + CREDENTIAL_SECONDS + 1
     with pytest.raises(Rejected, match="expired"):
@@ -39,7 +53,7 @@ def test_stolen_running_key_expires(store, safewatch):
 
 def test_replacing_keys_kills_stolen_ones_and_keeps_id_and_score(store, safewatch):
     owner, running = safewatch
-    stolen, before = running.copy(NOW), score(store, running.agent_id)
+    stolen, before = Thief(running, NOW), score(store, running.agent_id)
     replace_keys(store, owner, running)
     with pytest.raises(Rejected, match="current key"):
         open_message(send(stolen, NOW + 1), store, now=NOW + 1)
@@ -57,7 +71,7 @@ def test_long_term_key_cannot_sign_messages_itself(store):
 
 def test_a_thief_cannot_extend_or_borrow_a_credential(store, safewatch):
     _, running = safewatch
-    fields = json.loads(send(running.copy(NOW), NOW))
+    fields = json.loads(send(Thief(running, NOW), NOW))
     fields["credential"]["expires"] += 3600
     with pytest.raises(Rejected, match="current key"):
         open_message(json.dumps(fields), store, now=NOW)

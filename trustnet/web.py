@@ -1,6 +1,7 @@
 """The web page. Run `python -m trustnet.web` and open http://127.0.0.1:8000
 
-It only ever uses the protected Network. Attacks run on separate copies.
+It only ever uses the protected Network. Attacks run on the live world, so scores,
+attackers and the log stay; the building goes back to the evening start. 
 """
 
 import threading
@@ -15,9 +16,8 @@ from pydantic import BaseModel, Field
 
 from trustnet.agents import BUILDING_AGENT, Worker, create_cast, replace_keys
 from trustnet.ai_client import Assistant
-from trustnet.attacks import ATTACKS
+from trustnet.attacks import ATTACKS, World
 from trustnet.building import ROOMS, Building
-from trustnet.demos import vouching
 from trustnet.network import Network
 from trustnet.reputation import score
 from trustnet.storage import Store
@@ -51,6 +51,7 @@ class Session:
         self.store, self.building = Store(), Building()
         self.owners = {}
         cast = create_cast(self.store, owners=self.owners)
+        self.cast = cast
         self.keys = {key.agent_id: key for key in cast.values()}
         workers = {i.agent_id: Worker(i, self.store) for i in cast.values()}
         self.network = Network(self.store, self.building, cast[BUILDING_AGENT], workers,
@@ -116,6 +117,28 @@ class Session:
         else:
             self.status = "done"
 
+    def attack(self, run) -> object:
+        """Run one attack on this world. No job can start while it runs."""
+        with self.lock:
+            if self.running:
+                raise HTTPException(409, "wait until the job has paused")
+            if self.network.halted.is_set():
+                raise HTTPException(409, "the system is stopped")
+            network = self.network
+            world = World.live(self.store, self.building, self.cast, self.owners,
+                               network.workers, network.assistant)
+            self.store.add_log("simulation", "an attack starts on the live world", run.__name__)
+            try:
+                return run(True, world)
+            except ValueError as problem:
+                raise HTTPException(409, str(problem))
+            finally:
+                self.building = network.building = Building()
+                network.caution.clear()
+                self.status = "ready"
+                self.store.add_log("simulation", "the building is back to the evening start",
+                                   "scores and agents stay as the attack left them")
+
     def stop(self) -> None:
         with self.lock:
             self.network.halted.set()
@@ -133,7 +156,9 @@ class Session:
             agents.append({
                 "id": agent.id, "short": agent.id[:8], "name": agent.name,
                 "owner": agent.owner, "score": round(score(self.store, agent.id), 1),
-                "skills": [{"name": s, "proven": s in proven} for s in sorted(agent.skills)],
+                "skills": [{"name": s, "proven": s in proven,
+                            "score": round(score(self.store, agent.id, {s}))}
+                           for s in sorted(agent.skills)],
                 "stopped": agent.stopped, "permissions": sorted(agent.permissions),
             })
         focus = network.focus
@@ -227,7 +252,7 @@ def create_app(pause: float = PAUSE_SECONDS, assistant: Assistant | None = None)
     def new_key(agent_id: str):
         current = session()
         if agent_id not in current.owners:
-            raise HTTPException(404, "no such agent")
+            raise HTTPException(404, "this agent has no owner key here")
         replace_keys(current.store, current.owners[agent_id], current.keys[agent_id])
         return {"ok": True}
 
@@ -255,16 +280,8 @@ def create_app(pause: float = PAUSE_SECONDS, assistant: Assistant | None = None)
     def attack(name: str):
         if name not in ATTACKS:
             raise HTTPException(404, "no such attack")
-        if session().network.halted.is_set():
-            raise HTTPException(409, "the system is stopped")
         title, run = ATTACKS[name]
-        return {"title": title, "on": asdict(run(True))}  # the page shows defences on only
-
-    @app.post("/api/vouching", **post)
-    def vouch_demo():
-        if session().network.halted.is_set():
-            raise HTTPException(409, "the system is stopped")
-        return {"good": asdict(vouching(True)), "bad": asdict(vouching(False))}
+        return {"title": title, "run": asdict(session().attack(run))}
 
     @app.post("/api/reset", **post)
     def reset():

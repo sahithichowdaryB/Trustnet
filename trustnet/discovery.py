@@ -3,6 +3,7 @@
 from dataclasses import dataclass, replace
 
 from trustnet.reputation import score
+from trustnet.rules import MINIMUM_RISKY_SCORE, RISKY_SKILLS
 from trustnet.storage import Profile, Store, plain
 
 
@@ -38,6 +39,19 @@ def why_not_eligible(agent: Profile, requester: Profile, needed: set) -> str | N
     return None
 
 
+def why_too_risky(candidate: Candidate, needed: set) -> str | None:
+    """Doors and alarm go only to an agent that has earned it, even if nobody else can."""
+    risky = needed & RISKY_SKILLS
+    if not risky:
+        return None
+    if not risky <= candidate.proven:
+        return "risky work needs a proven skill, this one is only claimed"
+    if candidate.score < MINIMUM_RISKY_SCORE:
+        return (f"risky work needs a score of {MINIMUM_RISKY_SCORE}, "
+                f"this agent has {candidate.score:.1f}")
+    return None
+
+
 def discover(store: Store, requester_id: str, needed: set,
              already_failed=frozenset()) -> Result:
     requester = store.agent(requester_id)
@@ -48,8 +62,8 @@ def discover(store: Store, requester_id: str, needed: set,
         matched = agent.skills & needed
         proven = frozenset(matched & store.proven_skills(agent.id))
         match = len(proven) + 0.5 * len(matched - proven)
-        candidate = Candidate(agent, matched, score(store, agent.id), match, proven)
-        problem = why_not_eligible(agent, requester, needed)
+        candidate = Candidate(agent, matched, score(store, agent.id, needed), match, proven)
+        problem = why_not_eligible(agent, requester, needed) or why_too_risky(candidate, needed)
         if agent.id in already_failed:
             problem = "already tried on this job"
         if problem:

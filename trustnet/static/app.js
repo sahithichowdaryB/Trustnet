@@ -143,6 +143,7 @@ function drawFloor(doors) {
   block(svg, 30, 535, 760, 62, "#8c93ad");
   shape(svg, "text", { x: 45, y: 572, "font-size": 17 }, "Robot dock");
   shape(svg, "g", { id: "bots" });
+  shape(svg, "g", { id: "show" }); // the attack replay
 }
 
 const COLOURS = {
@@ -165,17 +166,21 @@ function robot(parent, colour) {
 
 const bots = {};
 function moveBots(state) {
-  state.agents.forEach((agent, index) => {
+  // Fake accounts with no skills get a card but no robot.
+  const shown = state.agents.filter((a) => a.skills.length || a.name === "Building Agent");
+  const gap = Math.min(91, 640 / Math.max(1, shown.length - 1));
+  shown.forEach((agent, index) => {
     if (!bots[agent.id]) {
       const g = shape($("bots"), "g", { class: "bot" });
       robot(g, COLOURS[agent.name] || "#8c93ad");
-      shape(g, "text", { x: 23, y: 76, "font-size": 12, "text-anchor": "middle" }, agent.name);
+      shape(g, "text", { x: 23, y: 76, "font-size": 12, "text-anchor": "middle" }, agent.name.split(" ")[0]);
+      g.dataset.name = agent.name;
       bots[agent.id] = g;
     }
     const bot = bots[agent.id];
     const active = state.running && state.focus && state.focus.agent === agent.id;
     const place = active && PLACES[state.focus.room];
-    const x = place ? place.x + 150 : 145 + index * 91;
+    const x = place ? place.x + 150 : 145 + index * gap;
     const y = place ? place.y + 118 : 515;
     bot.style.transform = `translate(${x}px, ${y}px)`;
     bot.classList.toggle("active", Boolean(active));
@@ -207,7 +212,7 @@ function updateFloor(state) {
 
 const ALLOWED = {
   assign_work: "give jobs", propose_action: "suggest actions",
-  review: "write reviews", vouch: "vouch for newcomers",
+  review: "write reviews",
 };
 
 const seen = {};
@@ -231,7 +236,7 @@ function agentCard(agent) {
   info.append(bar);
   for (const skill of agent.skills)
     {
-    const label = skill.name.replace("_", " ");
+    const label = `${skill.name.replace("_", " ")} ${skill.score}`;
     info.append(el("span", skill.proven ? `✔ ${label}` : label, skill.proven ? "skill proven" : "skill"));
   }
   const allowed = agent.permissions.map((p) => ALLOWED[p] || p).join(", ") || "nothing";
@@ -251,12 +256,19 @@ function agentCard(agent) {
 function drawDiscovery(discoveries) {
   const parts = [];
   for (const [task, found] of Object.entries(discoveries)) {
-    const list = el("ol");
-    for (const row of found.rows) list.append(el("li", `${row.name} (${row.owner}): ${row.reason}`));
-    parts.push(el("h3", task.replace("_", " ")));
+    const box = el("div", undefined, "task");
+    box.append(el("h3", task.replace("_", " ")));
     // Offline, the explanation only repeats the first reason, so it is not shown twice.
-    if (!found.source.startsWith("offline")) parts.push(el("p", `${found.explanation}  [${found.source}]`));
-    parts.push(list);
+    if (!found.source.startsWith("offline")) box.append(el("p", `${found.explanation}  [${found.source}]`));
+    const list = el("ol");
+    const others = []; // agents that do other work get one line together
+    for (const row of found.rows) {
+      if (row.reason === "none of the needed skills") others.push(row.name);
+      else list.append(el("li", `${row.name} (${row.owner}): ${row.reason}`));
+    }
+    box.append(list);
+    if (others.length) box.append(el("small", `Other skills: ${others.join(", ")}`));
+    parts.push(box);
   }
   $("discovery").replaceChildren(...(parts.length ? parts : [el("p", "Press GO to start a job.")]));
 }
@@ -281,7 +293,9 @@ async function refresh() {
     return;
   }
   if (!drawn) { drawFloor(state.doors); drawn = true; }
-  updateFloor(state);
+  doorNames = state.doors;
+  live = state;
+  if (!replaying) updateFloor(state);
   halted = state.halted;
   $("mode").textContent = `Mode: ${state.mode}`;
   $("status").textContent = state.status;
@@ -300,9 +314,9 @@ async function refresh() {
       $("reject").onclick = () => post("/api/approve", { number, approve: false });
     }
   }
-  if (changed("agents", state.agents)) $("agents").replaceChildren(...state.agents.map(agentCard));
+  if (!replaying && changed("agents", state.agents)) $("agents").replaceChildren(...state.agents.map(agentCard));
   if (changed("discovery", state.discoveries)) drawDiscovery(state.discoveries);
-  if (changed("log", state.log)) drawLog(state.log);
+  if (!replaying && changed("log", state.log)) drawLog(state.log);
 }
 
 // ---------- attacks ----------
@@ -312,64 +326,12 @@ async function refresh() {
 const TRICKS = ["Fake name", "Changed message", "Old copy", "Own name"];
 
 const VISITORS = {
-  Attacker: "#2c3157", SafeWatch: "#8b5cf6", Sentinel: "#ff8a3d", FriendlyGuard: "#ff5fa2", LockBox: "#0fb5a6",
-  FreshGuard: "#2fbf62", Thief: "#2c3157", "Cozy Rentals": "#a0663a", Note: "#ffc531", "Test AI": "#2e8fff",
+  Attacker: "#2c3157", SafeWatch: "#8b5cf6", Sentinel: "#ff8a3d", LockBox: "#0fb5a6",
+  
 };
 
-function buildScene(box, title) {
-  const speech = el("p", "", "speech");
-  const svg = shape(box, "svg", { viewBox: "0 0 360 170", role: "img", "aria-label": title });
-  const stamp = el("p", "", "stamp");
-  const meters = el("div");
-  const inspector = el("div", undefined, "inspector");
-  box.replaceChildren(el("h2", title), speech, svg, stamp, meters, inspector);
-  rect(svg, 0, 0, 360, 170, "#ffd98a", { rx: 14 });
-  rect(svg, 0, 135, 360, 35, "#58c26b", { rx: 0 });
-  const door = shape(svg, "g");
-  block(door, 252, 30, 74, 110, "#2c3157");
-  block(shape(door, "g", { class: "door-closed" }), 258, 36, 62, 98, "#a0663a");
-  shape(shape(door, "g", { class: "door-open" }), "path",
-        { d: "M258 36 l24 14 v96 l-24 -12 z", fill: "#a0663a", stroke: "#1d2140", "stroke-width": 3 });
-  const doorText = shape(door, "text", { x: 350, y: 160, "font-size": 14, "text-anchor": "end" });
-  block(door, 186, 12, 46, 20, "#2c3157");
-  rect(door, 196, 2, 26, 14, "", { class: "siren-light", stroke: "#1d2140", "stroke-width": 3 });
-  const alarmText = shape(door, "text", { x: 209, y: 48, "font-size": 13, "text-anchor": "middle" });
-  // Without a door, the scene shows the agent being praised or given work.
-  const subject = shape(svg, "g");
-  robot(shape(subject, "g", { transform: "translate(266, 72)" }), "#ff5fa2");
-  const subjectText = shape(subject, "text", { x: 289, y: 160, "font-size": 14, "text-anchor": "middle" });
-  const tracker = el("div", undefined, "tracker");
-  speech.before(tracker);
-  const real = shape(svg, "g");
-  robot(shape(real, "g", { transform: "translate(8, 72)" }), VISITORS.SafeWatch);
-  shape(real, "text", { x: 8, y: 160, "font-size": 12 }, "real SafeWatch");
-  const shield = shape(svg, "g", { class: "shield" });
-  rect(shield, 224, 60, 20, 76, "#2e8fff", { stroke: "#1d2140", "stroke-width": 3 });
-  shape(shield, "text", { x: 0, y: 0, "font-size": 11, "text-anchor": "middle",
-                          transform: "translate(238, 98) rotate(-90)" }, "NETWORK");
-  const bot = shape(svg, "g", { class: "bot" });
-  const letter = shape(svg, "g", { class: "letter" });
-  block(letter, 0, 0, 56, 26, "#fff");
-  shape(letter, "path", { d: "M2 3 L28 15 L54 3", fill: "none", stroke: "#8c93ad", "stroke-width": 2 });
-  shape(letter, "text", { x: 28, y: 22, "font-size": 11, "text-anchor": "middle" }, "UNLOCK");
-  const name = shape(svg, "text", { x: 14, y: 160, "font-size": 14 });
-  return { tracker, real, shield, letter, inspector, svg, speech, stamp, meters, door, doorText, alarmText, subject, subjectText, bot, name };
-}
-
-function setDoor(scene, frame, state) {
-  scene.door.style.display = frame.door ? "" : "none";
-  scene.subject.style.display = frame.door ? "none" : "";
-  if (!frame.door) {
-    scene.subjectText.textContent = frame.meters[0][0];
-    return;
-  }
-  scene.svg.setAttribute("class", `${state.locked ? "locked" : "unlocked"} ${state.armed ? "armed" : ""}`);
-  scene.doorText.textContent = `${frame.door}: ${state.locked ? "LOCKED" : "OPEN"}`;
-  scene.alarmText.textContent = state.armed ? "alarm ON" : "alarm off";
-}
-
-function setMeters(scene, meters) {
-  scene.meters.replaceChildren(...meters.map(([name, score]) => {
+function setMeters(meters) {
+  $("meters").replaceChildren(...meters.map(([name, score]) => {
     const row = el("div", undefined, "meter");
     const bar = el("div", undefined, "bar");
     const fill = el("i");
@@ -383,8 +345,8 @@ function setMeters(scene, meters) {
 const MARKS = { pass: "✔ passed", fail: "✖ CAUGHT HERE", "not reached": "– not needed" };
 
 // The fake message and the security checks; verdicts appear once it is judged.
-function showMessage(scene, frame, judged) {
-  if (!frame.message) return scene.inspector.replaceChildren();
+function showMessage(frame, judged) {
+  if (!frame.message) return $("inspector").replaceChildren();
   const fields = el("dl");
   for (const [name, value] of Object.entries(frame.message))
     fields.append(el("dt", name), el("dd", value));
@@ -394,14 +356,14 @@ function showMessage(scene, frame, judged) {
     item.append(el("span", label), el("b", judged ? MARKS[result] : "checking..."));
     checks.append(item);
   }
-  scene.inspector.replaceChildren(el("h3", "The message that arrived"), fields,
-                                  el("h3", "Your defence checks it"), checks);
+  $("inspector").replaceChildren(el("h3", "The message that arrived"), fields,
+                                 el("h3", "Your defence checks it"), checks);
 }
 
 // Which of the four tricks this is, and which have already been blocked.
-function showTracker(scene, frame, judged) {
-  if (!frame.message) return scene.tracker.replaceChildren();
-  scene.tracker.replaceChildren(...TRICKS.map((title, i) => {
+function showTracker(frame, judged) {
+  if (!frame.message) return $("tracker").replaceChildren();
+  $("tracker").replaceChildren(...TRICKS.map((title, i) => {
     const done = i < frame.trick || (i === frame.trick && judged);
     const now = i === frame.trick && !judged;
     return el("span", `${done ? "✔ blocked: " : ""}${i + 1}. ${title}`,
@@ -409,93 +371,158 @@ function showTracker(scene, frame, judged) {
   }));
 }
 
-// The attacker wears SafeWatch's colour and a name badge.
-function disguise(scene) {
-  block(scene.bot, 5, 31, 36, 22, VISITORS.SafeWatch);
-  block(scene.bot, -13, -22, 72, 20, "#fff");
-  shape(scene.bot, "text", { x: 23, y: -8, "font-size": 11, "text-anchor": "middle" }, "“SafeWatch”");
-}
-
-function moveLetter(scene, x, shown) {
-  scene.letter.style.opacity = shown ? 1 : 0;
-  scene.letter.style.transform = `translate(${x}px, 98px)`;
-}
-
-function visit(scene, frame, x, fast) {
-  if (scene.visitor !== frame.who) {
-    scene.visitor = frame.who;
-    scene.name.setAttribute("x", 14);
-    scene.bot.replaceChildren();
-    robot(scene.bot, VISITORS[frame.who] || "#8c93ad");
-    scene.bot.style.transition = "none";
-    scene.bot.style.transform = "translate(10px, 72px)";
-    scene.bot.getBoundingClientRect(); // apply the start position before moving
-  }
-  scene.bot.style.transition = `transform ${fast ? 0.45 : 1.1}s ease-in-out`;
-  scene.bot.style.transform = `translate(${x}px, 72px)`;
-  scene.name.textContent = frame.message ? "attacker" : frame.who;
-}
+// ---------- the replay, drawn on the main floor plan ----------
 
 let showing = 0; // a new animation cancels the one before
+let replaying = false; // while true, the floor, cards and log wait for the replay
+let doorNames = {}; // room -> name of its door
+let live = null; // the last state the server sent
 const wait = (ms) => new Promise((done) => setTimeout(done, ms));
 
-async function play(scene, frames, token) {
+// The doors, lights and alarm as they were at this moment of the attack.
+function paintFloor(frame, door) {
+  if (!frame.door) return;
+  for (const [name, view] of Object.entries(rooms)) {
+    const locked = doorNames[name] === frame.door ? door.locked : true;
+    const classes = view.g.classList;
+    classes.toggle("locked", locked);
+    classes.toggle("unlocked", !locked);
+    classes.toggle("dark", door.armed);
+    for (const gone of ["occupied", "maybe", "careful"]) classes.remove(gone);
+    view.lockText.textContent = locked ? "LOCKED" : "OPEN";
+    view.sign.setAttribute("fill", locked ? "#7df0a4" : "#ffc58a");
+  }
+  $("siren").classList.toggle("armed", door.armed);
+  $("alarm-text").textContent = door.armed ? "ARMED" : "alarm off";
+}
+
+function actor(layer, colour, label, x, y) {
+  const g = shape(layer, "g", { class: "bot actor" });
+  robot(g, colour);
+  rect(g, -34, 66, 114, 18, "#fff", { stroke: "#1d2140", "stroke-width": 2 });
+  shape(g, "text", { x: 23, y: 79, "font-size": 12, "text-anchor": "middle" }, label);
+  g.style.transform = `translate(${x}px, ${y}px)`;
+  return g;
+}
+
+// The attacker wears SafeWatch's colour and a name badge.
+function disguise(bot) {
+  block(bot, 5, 31, 36, 22, VISITORS.SafeWatch);
+  block(bot, -13, -22, 72, 20, "#fff");
+  shape(bot, "text", { x: 23, y: -8, "font-size": 11, "text-anchor": "middle" }, "“SafeWatch”");
+}
+
+// The attacker's command and the network's barrier in front of the door.
+function sending(layer, place) {
+  const shield = shape(layer, "g", { class: "shield" });
+  rect(shield, place.x + 264, place.y + 72, 22, 122, "#2e8fff", { stroke: "#1d2140", "stroke-width": 3 });
+  shape(shield, "text", { "font-size": 12, "text-anchor": "middle",
+    transform: `translate(${place.x + 280}, ${place.y + 133}) rotate(-90)` }, "NETWORK");
+  const letter = shape(layer, "g", { class: "letter" });
+  block(letter, 0, 0, 56, 26, "#fff");
+  shape(letter, "text", { x: 28, y: 18, "font-size": 11, "text-anchor": "middle" }, "UNLOCK");
+  const move = (dx, shown) => {
+    letter.style.opacity = shown ? 1 : 0;
+    letter.style.transform = `translate(${place.x + dx}px, ${place.y + 130}px)`;
+  };
+  return { shield, move };
+}
+
+function clearShow() {
+  $("show").replaceChildren();
+  for (const bot of Object.values(bots)) bot.style.display = "";
+}
+
+async function play(frames, token) {
   const fast = frames.length > 7;
-  scene.visitor = null;
+  let who = null, bot = null;
   for (const frame of frames) {
-    if (token !== showing) return;
-    setDoor(scene, frame, frame.before);
-    if (!scene.meters.children.length) setMeters(scene, frame.meters);
-    scene.stamp.textContent = "";
-    scene.stamp.className = "stamp";
-    scene.speech.textContent = `${frame.who}: ${frame.says}`;
     const attack = Boolean(frame.message);
-    for (const part of [scene.real, scene.shield, scene.letter]) part.style.display = attack ? "" : "none";
-    visit(scene, frame, attack ? 90 : 190, fast);
-    showTracker(scene, frame, false);
-    showMessage(scene, frame, false);
+    if (attack) who = null; // walks up again for each trick
+    const room = Object.keys(doorNames).find((name) => doorNames[name] === frame.door);
+    const place = PLACES[room];
+    const spot = place ? [place.x + 105, place.y + 112] : [250, 245];
+    const key = `${frame.who} ${spot}`;
+    paintFloor(frame, frame.before);
+    if (!$("meters").children.length) setMeters(frame.meters);
+    $("stamp").textContent = "";
+    $("stamp").className = "stamp";
+    $("speech").textContent = `${frame.who}: ${frame.says}`;
+    showTracker(frame, false);
+    showMessage(frame, false);
+    if (who !== key) {
+      who = key;
+      clearShow();
+      for (const dock of Object.values(bots))
+        if (!attack && dock.dataset.name === frame.who) dock.style.display = "none";
+      bot = actor($("show"), VISITORS[frame.who] || COLOURS[frame.who] || "#8c93ad",
+                  attack ? "attacker" : frame.who, 40, 515);
+      bot.getBoundingClientRect(); // apply the start position before walking
+      bot.style.transition = `transform ${fast ? 0.45 : 1.1}s ease-in-out`;
+      bot.style.transform = `translate(${spot[0]}px, ${spot[1]}px)`;
+      // Without a door, the scene shows the agent being praised or given work.
+      if (!frame.door) actor($("show"), "#ff5fa2", frame.meters[0][0], 520, 245);
+    }
+    let command = null;
     if (attack) {
-      if (frame.disguised) disguise(scene);
-      scene.name.setAttribute("x", 105);
-      scene.shield.setAttribute("class", "shield");
-      moveLetter(scene, 138, false);
+      if (frame.disguised) disguise(bot);
+      command = sending($("show"), place);
+      command.move(150, false);
       await wait(1200);
       if (token !== showing) return;
-      moveLetter(scene, 138, true); // the command appears, then flies to the network
+      command.move(150, true); // the command appears, then flies to the network
       await wait(500);
-      moveLetter(scene, 166, true);
+      command.move(206, true);
     }
     await wait(fast ? 650 : attack ? 2200 : 1600);
     if (token !== showing) return;
-    setDoor(scene, frame, frame);
-    setMeters(scene, frame.meters);
-    showMessage(scene, frame, true);
-    showTracker(scene, frame, true);
-    if (attack) {
-      scene.shield.setAttribute("class", frame.safe ? "shield hit" : "shield");
-      moveLetter(scene, frame.safe ? 138 : 262, true); // bounced back, or through to the door
+    paintFloor(frame, frame);
+    setMeters(frame.meters);
+    showMessage(frame, true);
+    showTracker(frame, true);
+    if (command) {
+      command.shield.setAttribute("class", frame.safe ? "shield hit" : "shield");
+      command.move(frame.safe ? 150 : 300, true); // bounced back, or through to the door
     }
-    scene.stamp.textContent = frame.result;
-    scene.stamp.className = frame.safe ? "stamp safe" : "stamp harm";
+    $("stamp").textContent = frame.result;
+    $("stamp").className = frame.safe ? "stamp safe" : "stamp harm";
     await wait(fast ? 750 : attack ? 3200 : 1900);
-    if (attack) scene.visitor = null; // walks up again for the next trick
+    if (token !== showing) return;
+    if (command) clearShow();
   }
 }
 
-// panels: [box id, title, frames]. One panel for an attack, two for vouching.
-function showReplay(panels) {
-  $("replay-box").hidden = false;
-  $("scene-off").hidden = panels.length === 1;
-  for (const id of ["scenes", "details"]) $(id).classList.toggle("single", panels.length === 1);
-  const start = () => {
+function showReplay(title, frames) {
+  const start = async () => {
     const token = ++showing;
-    for (const [id, title, frames] of panels) play(buildScene($(id), title), frames, token);
+    replaying = true;
+    $("replay-box").hidden = $("replay-after").hidden = false;
+    clearShow();
+    if (live) updateFloor(live); // not what the replay before left on the map
+    $("meters").replaceChildren();
+    $("replay-title").textContent = title;
+    await play(frames, token);
+    if (token !== showing) return;
+    await wait(1200);
+    if (token !== showing) return;
+    clearShow(); // the map and the cards go back to showing the live world
+    replaying = false;
+    $("speech").textContent = "Replay finished. The map and the scores now show the live world.";
+    refresh();
   };
   $("replay").onclick = start;
   start();
+  $("replay-box").scrollIntoView({ behavior: "smooth" });
 }
 
-function drawRun(box, title, run, isAttack = true) {
+function endReplay() {
+  showing++;
+  replaying = false;
+  $("replay-box").hidden = $("replay-after").hidden = true;
+  if (drawn) clearShow();
+}
+
+function drawSteps(run) {
   const list = el("ul");
   for (const [tried, happened] of run.steps) {
     const item = el("li", tried);
@@ -505,34 +532,23 @@ function drawRun(box, title, run, isAttack = true) {
   const scores = Object.entries(run.scores).map(([name, [before, after]]) =>
     el("p", `Score of ${name}: ${before.toFixed(1)} → ${after.toFixed(1)}`));
   const verdict = run.harm.length ? `GOT THROUGH: ${run.harm.join("; ")}` : "STOPPED: nothing got through";
-  box.replaceChildren(el("h2", title), list, ...scores,
-    ...(isAttack ? [el("p", verdict, "verdict")] : []));
+  $("steps").replaceChildren(el("h2", "What happened, step by step"), list, ...scores,
+                             el("p", verdict, "verdict"));
 }
 
 for (const button of document.querySelectorAll("[data-attack]")) {
   button.onclick = async () => {
+    endReplay();
+    replaying = true; // before asking, so the new scores do not appear ahead of the replay
     const result = await post(`/api/attack/${button.dataset.attack}`);
-    if (!result) return;
+    if (!result) { replaying = false; return; }
     $("attack-title").textContent = `${result.title} (the simulated manager approves everything)`;
-    $("off").replaceChildren();
-    drawRun($("on"), "What happened, step by step", result.on);
-    showReplay([["scene-on", "Your defences are ON", result.on.frames]]);
-    $("attack-title").scrollIntoView({ behavior: "smooth" });
+    drawSteps(result.run);
+    showReplay(`Replaying: ${result.title}`, result.run.frames);
   };
 }
 
-$("vouching").onclick = async () => {
-  const result = await post("/api/vouching");
-  if (!result) return;
-  $("attack-title").textContent = "Vouching: the sponsor shares the risk";
-  drawRun($("on"), "Newcomer does good work", result.good, false);
-  drawRun($("off"), "Newcomer does bad work", result.bad, false);
-  showReplay([["scene-off", "Newcomer does bad work", result.bad.frames],
-              ["scene-on", "Newcomer does good work", result.good.frames]]);
-  $("attack-title").scrollIntoView({ behavior: "smooth" });
-};
-
-$("job").onsubmit = (event) => { event.preventDefault(); post("/api/job", { goal: $("goal").value }); };
+$("job").onsubmit = (event) => { event.preventDefault(); endReplay(); post("/api/job", { goal: $("goal").value }); };
 $("note").onsubmit = async (event) => {
   event.preventDefault();
   const answer = await post("/api/note", { text: $("note-text").value });
@@ -543,8 +559,9 @@ $("note").onsubmit = async (event) => {
     answer.blocked.length ? `Blocked: ${answer.blocked.join(", ")}.` : "A note cannot command anything.",
   ].join(" ");
 };
-$("stop").onclick = () => post(halted ? "/api/resume" : "/api/stop");
-$("leave").onclick = () => post("/api/leave");
+$("stop").onclick = () => { endReplay(); post(halted ? "/api/resume" : "/api/stop"); };
+$("live").onclick = () => { endReplay(); refresh(); };
+$("leave").onclick = () => { endReplay(); post("/api/leave"); };
 $("reset").onclick = async () => { await post("/api/reset"); location.reload(); };
 
 async function loop() {

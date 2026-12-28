@@ -36,13 +36,6 @@ def test_bad_work_costs_the_agent(runs):
     assert new < old
 
 
-def test_trust_farming_partly_gets_through(runs):
-    """An honest result: the attacker is chosen and stays first, the door is caught."""
-    harm = runs["trust", True].harm
-    assert harm == ["the attacker was chosen for the important job",
-                    "the attacker still ranks first afterwards"]
-
-
 def test_the_live_network_has_no_switch_for_defences():
     network = World(True).network
     assert type(network) is Network
@@ -59,7 +52,7 @@ def test_animation_frames_show_what_really_happened(runs):
     # The second locks agent finishes the job and is first choice from then on.
     caught = runs["bad-work", True].frames
     assert [f["who"] for f in caught] == ["SafeWatch", "SafeWatch", "LockBox", "LockBox", "LockBox"]
-    assert caught[-1]["result"] == "LockBox is now first choice" and caught[-1]["locked"]
+    assert caught[-1]["result"] == "First choice now: LockBox" and caught[-1]["locked"]
 
 
 @pytest.mark.parametrize("name", list(ATTACKS))

@@ -19,7 +19,7 @@ from trustnet.identity import Identity
 from trustnet.messages import Message, Rejected, create_message
 from trustnet.rules import (TASKS, Forbidden, check_safety, decide, fingerprint, in_task,
                             may_be_occupied, needs_approval, receive, unmet)
-from trustnet.schemas import Action, Proposal, Review, Vouch
+from trustnet.schemas import Action, Proposal, Review
 from trustnet.storage import Store
 
 MAX_ATTEMPTS = 3
@@ -136,9 +136,6 @@ class Network:
             if message.type == "review":
                 review = Review.model_validate(message.body)
                 accepted, why = self.accept_review(message.sender, review)
-            elif message.type == "vouch":
-                newcomer = Vouch.model_validate(message.body).newcomer
-                accepted, why = reputation.vouch(self.store, message.sender, newcomer)
             else:
                 accepted, why = False, "no open job asked this agent for anything"
         except Rejected as error:
@@ -205,6 +202,7 @@ class Network:
 
             found = discover(self.store, self.requester.agent_id, needed, failed)
             if not found.winner:
+                self.show_discovery(task, found)
                 break
             chosen = found.winner
             self.focus = (chosen.id, "lobby")
@@ -212,7 +210,7 @@ class Network:
             for candidate in found.ranking:
                 self.say(f"  discovery: {candidate.agent.label()}: {candidate.reason}")
 
-            outcome = self.attempt(job, task, chosen, readings)
+            outcome = self.attempt(job, task, chosen, readings, needed)
             if outcome == "passed":
                 return TaskResult(task, "passed", chosen.label(), attempt)
             if outcome == "rejected":
@@ -224,15 +222,17 @@ class Network:
 
     def show_discovery(self, task: str, found) -> None:
         """Keep the reasons for the page, with a short explanation."""
-        facts = f"{found.winner.name} for {task}: {found.ranking[0].reason}"
-        explanation, source = self.assistant.explain(facts)
+        explanation, source = "no agent qualifies", "offline rules"
+        if found.winner:
+            facts = f"{found.winner.name} for {task}: {found.ranking[0].reason}"
+            explanation, source = self.assistant.explain(facts)
         self.discoveries[task] = {
             "explanation": explanation, "source": source,
             "rows": [{"name": c.agent.name, "owner": c.agent.owner, "id": c.agent.id[:8],
                       "reason": c.reason} for c in found.ranking + found.excluded],
         }
 
-    def attempt(self, job: str, task: str, chosen, readings: dict) -> str:
+    def attempt(self, job: str, task: str, chosen, readings: dict, needed: set) -> str:
         """One agent tries once: passed, failed, rejected or changed."""
         worker: Worker = self.workers.get(chosen.id)
         try:
@@ -312,7 +312,7 @@ class Network:
             return self.fail(job, chosen, f"{task}: sensors say " + "; ".join(problems))
         self.store.add_participant(job, chosen.id)
         reputation.record_work(self.store, chosen.id, True, f"{task}: confirmed by sensors",
-                               TASK_SKILLS[task] & chosen.skills, job)
+                               needed & chosen.skills, job)
         self.say(f"  PASSED: {task}, confirmed by the sensors")
         return "passed"
 

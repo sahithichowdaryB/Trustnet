@@ -64,7 +64,7 @@ def test_stopped_agent_is_not_chosen(store, cast):
 
 
 def test_agent_with_the_requesters_owner_is_not_chosen(store, cast):
-    store.set_owner(cast["Alpha"], "House-owner")
+    store.db.execute("UPDATE agents SET owner = ? WHERE id = ?", ("House-owner", cast["Alpha"]))
     result = discover(store, cast["Manager"], CLIMATE)
     assert "Alpha" not in names(result)
     assert result.excluded[0].reason == "same owner as the requester"
@@ -80,9 +80,25 @@ def test_nobody_is_chosen_when_no_skill_matches(store, cast):
 
 
 def test_a_proven_skill_can_beat_a_higher_score(store, cast):
-    proven = add(store, "Delta", "Delta Ltd", ("locks",), good=3)
-    claimed = add(store, "Epsilon", "Epsilon Ltd", ("locks",), good=8)
-    store.add_event(proven, "good", 0, "test: did a locking job", "locks")
-    best, other = discover(store, cast["Manager"], {"locks"}).ranking
+    proven = add(store, "Delta", "Delta Ltd", ("lights",), good=3)
+    claimed = add(store, "Epsilon", "Epsilon Ltd", ("lights",), good=8)
+    store.add_event(proven, "good", 0, "test: did a lighting job", "lights")
+    best, other = discover(store, cast["Manager"], {"lights"}).ranking
     assert (best.agent.name, other.agent.id) == ("Delta", claimed)
     assert best.score < other.score
+
+
+@pytest.mark.parametrize("skill", ["locks", "alarm"])
+def test_risky_work_needs_a_proven_skill_and_a_minimum_score(store, cast, skill):
+    claimed = add(store, "Delta", "Delta Ltd", (skill,), good=8)  # proven at nothing
+    weak = add(store, "Epsilon", "Epsilon Ltd", (skill,), bad=3)
+    store.add_event(weak, "good", 1, "test: one good job", skill)
+    result = discover(store, cast["Manager"], {skill})
+    assert result.winner is None
+    why = {c.agent.id: c.reason for c in result.excluded}
+    assert "proven" in why[claimed] and "score of 60" in why[weak]
+
+
+def test_other_work_has_no_minimum(store, cast):
+    newcomer = add(store, "Delta", "Delta Ltd", ("lights",))
+    assert discover(store, cast["Manager"], {"lights"}).winner.id == newcomer

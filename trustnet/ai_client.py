@@ -1,7 +1,8 @@
 """The three places where AI may be used: plan, read a note, explain a choice.
 
 Modes, always shown to the user:
-  live AI        OpenRouter, with OPENROUTER_API_KEY and OPENROUTER_MODEL
+  live AI        Claude, with ANTHROPIC_API_KEY; or else OpenRouter, with
+                 OPENROUTER_API_KEY and OPENROUTER_MODEL
   recorded AI    a real answer saved earlier for exactly the same input
   offline rules  simple keyword rules. Not AI.
 
@@ -15,12 +16,14 @@ import os
 import re
 from pathlib import Path
 
+import anthropic
 import httpx
 
 from trustnet.building import ROOMS
 from trustnet.schemas import Explanation, NoteReading, Plan
 
 URL = "https://openrouter.ai/api/v1/chat/completions"
+CLAUDE_MODEL = "claude-haiku-5-5"  # TRUSTNET_CLAUDE_MODEL picks another
 RECORDINGS = Path(__file__).resolve().parent.parent / "recordings.json"
 OFFLINE = "offline rules"
 
@@ -53,13 +56,17 @@ PROMPTS = {
 class Assistant:
     def __init__(self, env=None, transport=None, recordings: Path = RECORDINGS):
         env = os.environ if env is None else env
+        self._claude_key = env.get("ANTHROPIC_API_KEY", "")
         self._key = env.get("OPENROUTER_API_KEY", "")
-        self.model = env.get("OPENROUTER_MODEL", "")
+        if self._claude_key:
+            self.model = env.get("TRUSTNET_CLAUDE_MODEL") or CLAUDE_MODEL
+        else:
+            self.model = env.get("OPENROUTER_MODEL", "")
         self._record = bool(env.get("TRUSTNET_RECORD"))
         self._transport = transport
         self._path = recordings
         self._recorded = json.loads(recordings.read_text()) if recordings.exists() else {}
-        self.live = bool(self._key and self.model)
+        self.live = bool(self._claude_key or (self._key and self.model))
 
     @property
     def mode(self) -> str:
@@ -87,13 +94,17 @@ class Assistant:
         failed = ""
         if self.live:
             try:
-                content = self._post(PROMPTS[kind], text)
+                if self._claude_key:
+                    content = self._ask_claude(PROMPTS[kind], text, schema)
+                else:
+                    content = self._post(PROMPTS[kind], text)
                 answer = schema.model_validate_json(content)
                 if self._record:
                     self._recorded[key] = content
                     self._path.write_text(json.dumps(self._recorded, indent=2))
                 return answer, "live AI"
-            except (httpx.HTTPError, ValueError, KeyError, IndexError, TypeError) as error:
+            except (anthropic.AnthropicError, httpx.HTTPError, ValueError, KeyError,
+                    IndexError, TypeError) as error:
                 failed = f" (live AI failed: {type(error).__name__})"
         elif key in self._recorded:
             try:
@@ -101,6 +112,20 @@ class Assistant:
             except ValueError:
                 failed = " (the recording is not valid)"
         return offline(text), OFFLINE + failed
+
+    def _ask_claude(self, system: str, user: str, schema) -> str:
+        """Claude is asked to answer in the shape of the schema, through the official SDK."""
+        transport = (anthropic.DefaultHttpxClient(transport=self._transport)
+                     if self._transport else None)
+        with anthropic.Anthropic(api_key=self._claude_key, timeout=30, max_retries=1,
+                                 http_client=transport) as client:
+            response = client.messages.parse(
+                model=self.model, max_tokens=16000, system=system, output_format=schema,
+                output_config={"effort": "low"},  # small questions need little thought
+                messages=[{"role": "user", "content": user}])
+        if response.stop_reason != "end_turn":
+            raise ValueError(f"no usable answer: {response.stop_reason}")
+        return "".join(block.text for block in response.content if block.type == "text")
 
     def _post(self, system: str, user: str) -> str:
         with httpx.Client(timeout=30, transport=self._transport) as client:

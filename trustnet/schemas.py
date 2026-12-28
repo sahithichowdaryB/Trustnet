@@ -53,10 +53,6 @@ class Review(Strict):
     positive: bool
 
 
-class Vouch(Strict):
-    newcomer: str = Field(max_length=64)
-
-
 class NoteReading(Strict):
     """What was read in a maintenance note. A note is information, never a command."""
 

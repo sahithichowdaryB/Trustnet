@@ -17,11 +17,11 @@ BUILDING_AGENT = "Building Agent"
 # doors, has a second agent: scores decide who goes first, the other is the backup.
 TASK_SKILLS = {task: {"temperature" if task == "climate" else task} for task in TASKS}
 
-WORKER = ("propose_action", "review", "vouch")
+WORKER = ("propose_action", "review")
 
 # name, owner, skills, permissions, skill used in each past good job, past failures
 CAST = [
-    (BUILDING_AGENT, "Harbor House", (), ("assign_work", "review", "vouch"), (), 0),
+    (BUILDING_AGENT, "Harbor House", (), ("assign_work", "review"), (), 0),
     ("EcoTemp", "EcoTemp Ltd", ("temperature",), WORKER, ("temperature",) * 4, 0),
     ("NordAir", "NordAir GmbH", ("server_cooling",), WORKER, ("server_cooling",) * 3, 0),
     ("Sentinel", "Sentinel Services", ("lights",), WORKER, ("lights",) * 3, 0),

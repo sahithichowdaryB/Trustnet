@@ -125,29 +125,8 @@ class RunningKey:
         """Ask the owner again next time, for example after a key was replaced."""
         self._key = self._credential = None
 
-    def copy(self, now: float) -> "StolenKey":
-        """What a thief gets from the running agent."""
-        return StolenKey(self.agent_id, self._key_for(now), self._credential)
-
-    def _key_for(self, now: float) -> Identity:
-        self.credential(now)
-        return self._key
-
     def __repr__(self) -> str:
         return f"RunningKey({self.agent_id})"
-
-
-class StolenKey:
-    """A copied short-lived key. It cannot be renewed."""
-
-    def __init__(self, agent_id: str, key: Identity, credential: dict):
-        self.agent_id, self._key, self._stolen = agent_id, key, credential
-
-    def credential(self, now: float) -> dict:
-        return self._stolen
-
-    def sign(self, data: bytes) -> str:
-        return self._key.sign(data)
 
 
 def signature_is_valid(public_key_hex: str, signature_hex: str, data: bytes) -> bool:
