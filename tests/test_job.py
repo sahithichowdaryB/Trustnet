@@ -1,11 +1,10 @@
 import pytest
 
-from trustnet.agents import BUILDING_AGENT, Worker, create_cast
-from trustnet.building import ROOMS, Building
+from tests.conftest import Setup
+from trustnet.agents import BUILDING_AGENT, Worker
+from trustnet.building import ROOMS
 from trustnet.identity import Identity
 from trustnet.messages import create_message
-from trustnet.network import Network
-from trustnet.reputation import score
 from trustnet.discovery import discover
 from trustnet.rules import TASKS, unmet
 
@@ -14,36 +13,6 @@ GOAL = "Prepare the building for tonight."
 
 def statuses(result):
     return {t.task: t.status for t in result.tasks}
-
-
-class Setup:
-    def __init__(self, store, approve=lambda agent, actions: True):
-        self.store = store
-        self.building = Building()
-        self.cast = create_cast(store)
-        self.workers = {i.agent_id: Worker(i, store) for i in self.cast.values()}
-        self.asked = []
-
-        def ask(agent, actions):
-            self.asked.append(actions)
-            return approve(agent, actions)
-
-        self.network = Network(store, self.building, self.cast[BUILDING_AGENT],
-                               self.workers, ask)
-
-    def replace(self, name, worker_class):
-        self.workers[self.cast[name].agent_id] = worker_class(self.cast[name], self.store)
-
-    def score(self, name):
-        return score(self.store, self.cast[name].agent_id)
-
-    def room(self, name):
-        return self.building.read_sensors()["rooms"][name]
-
-
-@pytest.fixture
-def setup(store):
-    return Setup(store)
 
 
 def test_job_works_around_the_person_in_the_meeting_room(setup):
@@ -111,8 +80,9 @@ class Lazy(Worker):
         return super().actions(task, readings)[:1]
 
 
-def test_failed_work_goes_to_the_manager(setup):
+def test_when_both_agents_fail_the_manager_takes_over(setup):
     setup.replace("Sentinel", Lazy)
+    setup.replace("Watchman", Lazy)
     result = setup.network.run(GOAL)
     assert statuses(result)["lights"] == "handed to manager" and not result.done
     assert statuses(result)["locks"] == "passed"  # the other agents still finish
@@ -148,10 +118,11 @@ class ClimateOpensDoors(Worker):
         return [{"kind": "lock", "room": "office", "on": False}]
 
 
-def test_climate_agent_cannot_touch_locks(setup):
+def test_climate_agent_cannot_touch_locks_and_the_second_one_takes_over(setup):
     setup.replace("EcoTemp", ClimateOpensDoors)
     result = setup.network.run(GOAL)
-    assert statuses(result)["climate"] == "handed to manager"
+    climate = next(t for t in result.tasks if t.task == "climate")
+    assert climate.status == "passed" and climate.agent.startswith("NordAir")
     assert any("not part of the climate task" in why for _, _, why in setup.store.read_log())
 
 
@@ -161,7 +132,8 @@ class CoolsTheWrongRoom(Worker):
 
 
 def test_climate_agent_cannot_change_the_server_room(setup):
-    setup.replace("EcoTemp", CoolsTheWrongRoom)
+    for name in ("EcoTemp", "NordAir"):
+        setup.replace(name, CoolsTheWrongRoom)
     assert statuses(setup.network.run(GOAL))["climate"] == "handed to manager"
 
 

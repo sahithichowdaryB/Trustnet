@@ -1,7 +1,8 @@
 import pytest
 
-from trustnet.attacks import ATTACKS, UnprotectedNetwork, World
+from trustnet.attacks import ATTACKS
 from trustnet.network import Network
+from trustnet.world import UnprotectedNetwork, World
 
 
 @pytest.fixture(scope="module")
@@ -51,7 +52,8 @@ def test_animation_frames_show_what_really_happened(runs):
     assert [f["locked"] for f in runs["impersonation", True].frames] == [True] * 4
     # The second locks agent finishes the job and is first choice from then on.
     caught = runs["bad-work", True].frames
-    assert [f["who"] for f in caught] == ["SafeWatch", "SafeWatch", "LockBox", "LockBox", "LockBox"]
+    assert [f["who"] for f in caught] == ["SafeWatch", "SafeWatch", "LockBox", "LockBox", "LockBox", "LockBox"]
+    assert caught[2]["result"] == "inspector: BAD WORK"
     assert caught[-1]["result"] == "First choice now: LockBox" and caught[-1]["locked"]
 
 

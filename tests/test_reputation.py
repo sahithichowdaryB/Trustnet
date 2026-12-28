@@ -11,32 +11,35 @@ def cast(store):
 
 
 def test_starting_histories_differ_and_are_labelled(store, cast):
-    names = ("EcoTemp", "NordAir", "SafeWatch", "Sentinel")  # Watchman is at 75
-    assert [score(store, cast[n]) for n in names] == [pytest.approx(83.33, abs=0.01), 80, 70, 80]
+    expected = {"EcoTemp": 87.5, "NordAir": 85.7, "Sentinel": 83.3, "SafeWatch": 70,
+                "LockBox": 66.7, "Watchman": 80}
+    assert {n: round(score(store, cast[n]), 1) for n in expected} == expected
     assert {reason for _, _, reason in store.events(cast["SafeWatch"])} == {HISTORY}
     assert any(HISTORY in why for _, _, why in store.read_log())
 
 
 def test_good_work_adds_one_and_failed_work_adds_two(store, cast):
     record_work(store, cast["NordAir"], True, "job passed", "server_cooling")
-    assert score(store, cast["NordAir"]) == pytest.approx(100 * 5 / 6)
+    assert score(store, cast["NordAir"]) == pytest.approx(100 * 7 / 8)
     record_work(store, cast["NordAir"], False, "job failed", "temperature")
-    assert score(store, cast["NordAir"]) == pytest.approx(100 * 5 / 8)
+    assert score(store, cast["NordAir"]) == pytest.approx(100 * 7 / 10)
 
 
 def test_only_good_work_proves_a_skill(store, cast):
-    record_work(store, cast["NordAir"], False, "job failed", "temperature")
-    assert store.proven_skills(cast["NordAir"]) == {"server_cooling"}
-    record_work(store, cast["NordAir"], True, "job passed", "temperature")
-    assert store.proven_skills(cast["NordAir"]) == {"server_cooling", "temperature"}
+    record_work(store, cast["LockBox"], False, "job failed", "alarm")
+    assert store.proven_skills(cast["LockBox"]) == {"locks"}
+    record_work(store, cast["LockBox"], True, "job passed", "alarm")
+    assert store.proven_skills(cast["LockBox"]) == {"locks", "alarm"}
 
 
-def test_each_task_has_its_own_agent_and_only_locks_has_two(store, cast):
-    wanted = {"climate": ["EcoTemp"], "server_cooling": ["NordAir"], "lights": ["Sentinel"],
-              "locks": ["SafeWatch", "LockBox"], "alarm": ["Watchman"]}
+def test_every_task_has_two_agents_from_different_owners(store, cast):
+    wanted = {"climate": ["EcoTemp", "NordAir"], "server_cooling": ["NordAir", "EcoTemp"],
+              "lights": ["Sentinel", "Watchman"], "locks": ["SafeWatch", "LockBox"],
+              "alarm": ["Watchman", "Sentinel"]}
     for task, names in wanted.items():
         result = discover(store, cast[BUILDING_AGENT], TASK_SKILLS[task])
         assert [c.agent.name for c in result.ranking] == names
+        assert len({c.agent.owner for c in result.ranking}) == 2
         assert result.ranking[0].reason.startswith("chosen")
 
 

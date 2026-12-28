@@ -196,7 +196,7 @@ class Store:
                   job: str | None = None) -> None:
         """skill: the skills this piece of verified work used, separated by spaces.
 
-        source: history, work, review or penalty.
+        source: history, work, review, inspection or penalty.
         """
         with self.db:
             self.db.execute(
@@ -206,10 +206,10 @@ class Store:
             )
 
     def proven_skills(self, agent: str) -> set:
-        """Skills used in work that was verified as good."""
+        """Skills used in work that was verified as good. Inspecting proves nothing."""
         rows = self.db.execute(
             "SELECT skill FROM events WHERE agent = ? AND kind = 'good'"
-            " AND skill IS NOT NULL", (agent,)
+            " AND skill IS NOT NULL AND source != 'inspection'", (agent,)
         )
         return {name for (skills,) in rows for name in skills.split()}
 
@@ -259,6 +259,13 @@ class Store:
     def job_is_finished(self, job: str) -> bool:
         row = self.db.execute(
             "SELECT finished FROM jobs WHERE 'job-' || number = ?", (job,)).fetchone()
+        return bool(row and row[0])
+
+    def customer_is_trusted(self, job: str) -> bool:
+        """Did the operator trust the agent that ordered this job?"""
+        row = self.db.execute(
+            "SELECT trusted FROM jobs JOIN agents ON agents.id = jobs.requester"
+            " WHERE 'job-' || number = ?", (job,)).fetchone()
         return bool(row and row[0])
 
     def took_part(self, job: str, agent: str) -> bool:

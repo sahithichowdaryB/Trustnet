@@ -16,6 +16,8 @@ PERMISSION_FOR = {
     "propose_action": "propose_action",
     "report": "propose_action",
     "review": "review",
+    "inspection_request": "assign_work",
+    "inspection": "review",
     # No agent is ever given this: only the simulator changes devices.
     "device_command": "control_devices",
 }
