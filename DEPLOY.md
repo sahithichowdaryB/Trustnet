@@ -8,7 +8,10 @@ moment they exist until you delete them**, even when nobody visits. Check the pr
 - The page asks for a password (any user name works). The server refuses to start for
   other computers without one of at least 12 characters.
 - Every browser gets its own world. After 50, the one unused for longest is removed.
-- Live AI is always off, so visitors cannot spend money on your key.
+- Live AI is off unless you give the server an `ANTHROPIC_API_KEY`. Visitors then spend
+  your money, so all of them together get 300 AI questions (a job asks about 5). After
+  that the page uses offline rules and says so. A restart begins a new 300. Set
+  `TRUSTNET_AI_LIMIT` to change it, and set a spending limit in the Claude Console too.
 - Worlds are kept in memory: a restart or a new version starts everyone again.
 
 Run exactly **one** container (scale 1). Two would not share their worlds.
@@ -32,6 +35,7 @@ Run exactly **one** container (scale 1). Two would not share their worlds.
        TRUSTNET_PASSWORD=your-long-password
 
    Use only letters, numbers and dashes in the password, at least 12 characters.
+   For live AI, add a third line: `ANTHROPIC_API_KEY=your-key`.
 5. Start it, then open `https://` followed by your SITE name:
 
        docker compose up -d --build

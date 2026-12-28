@@ -7,6 +7,8 @@ services:
     environment:
       TRUSTNET_PASSWORD: ${TRUSTNET_PASSWORD:?put it in .env}
       TRUSTNET_ALLOWED_HOSTS: ${SITE:?put it in .env}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}  # optional: live AI, billed to this key
+      TRUSTNET_AI_LIMIT: ${TRUSTNET_AI_LIMIT:-}
   caddy:
     image: caddy:2
     restart: unless-stopped

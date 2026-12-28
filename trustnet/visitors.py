@@ -9,11 +9,12 @@ import os
 import secrets
 import threading
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 LOCAL_HOSTS = ("127.0.0.1", "localhost")
 MINIMUM_PASSWORD = 12
 MAX_WORLDS = 50
+ONLINE_AI_LIMIT = 300  # live questions until the server restarts; a job asks about 5
 
 
 @dataclass(frozen=True)
@@ -22,6 +23,7 @@ class Settings:
     port: int = 8000
     allowed_hosts: tuple = LOCAL_HOSTS
     password: str = ""
+    ai_limit: int | None = None
 
     @property
     def online(self) -> bool:
@@ -35,6 +37,10 @@ class Settings:
                       if h.strip())
         found = cls(env.get("TRUSTNET_HOST") or "127.0.0.1", int(env.get("PORT") or 8000),
                     hosts or LOCAL_HOSTS, env.get("TRUSTNET_PASSWORD", ""))
+        if found.online:
+            found = replace(found, ai_limit=int(env.get("TRUSTNET_AI_LIMIT") or ONLINE_AI_LIMIT))
+            if found.ai_limit < 0:
+                raise ValueError("TRUSTNET_AI_LIMIT cannot be negative")
         if found.password and len(found.password) < MINIMUM_PASSWORD:
             raise ValueError(f"TRUSTNET_PASSWORD needs at least {MINIMUM_PASSWORD} characters")
         if found.host not in LOCAL_HOSTS and not found.password:

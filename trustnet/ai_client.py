@@ -14,6 +14,7 @@ import hashlib
 import json
 import os
 import re
+import threading
 from pathlib import Path
 
 import anthropic
@@ -54,7 +55,10 @@ PROMPTS = {
 
 
 class Assistant:
-    def __init__(self, env=None, transport=None, recordings: Path = RECORDINGS):
+    def __init__(self, env=None, transport=None, recordings: Path = RECORDINGS,
+                 limit: int | None = None):
+        """limit: how many live questions may be asked, so that a page that is online
+        cannot spend without end. None: no limit."""
         env = os.environ if env is None else env
         self._claude_key = env.get("ANTHROPIC_API_KEY", "")
         self._key = env.get("OPENROUTER_API_KEY", "")
@@ -66,7 +70,22 @@ class Assistant:
         self._transport = transport
         self._path = recordings
         self._recorded = json.loads(recordings.read_text()) if recordings.exists() else {}
-        self.live = bool(self._claude_key or (self._key and self.model))
+        self._has_key = bool(self._claude_key or (self._key and self.model))
+        self._left = limit
+        self._lock = threading.Lock()
+
+    @property
+    def live(self) -> bool:
+        return self._has_key and self._left != 0
+
+    def _may_ask(self) -> bool:
+        """Uses up one live question, if there is one left."""
+        with self._lock:
+            if not self.live:
+                return False
+            if self._left is not None:
+                self._left -= 1
+            return True
 
     @property
     def mode(self) -> str:
@@ -92,7 +111,7 @@ class Assistant:
         """Returns (answer, where it came from)."""
         key = hashlib.sha256(f"{kind}\n{text}".encode()).hexdigest()
         failed = ""
-        if self.live:
+        if self._may_ask():
             try:
                 if self._claude_key:
                     content = self._ask_claude(PROMPTS[kind], text, schema)

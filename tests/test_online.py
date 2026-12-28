@@ -1,4 +1,4 @@
-"""Going online: a password, separate worlds, and no AI key for visitors."""
+"""Going online: a password, separate worlds, and a limit on paid AI questions."""
 
 import httpx
 import httpx2
@@ -75,10 +75,31 @@ def test_a_made_up_visitor_number_is_not_accepted(app):
     assert "chosen-by-attacker" not in visitor.get("/").headers["set-cookie"]
 
 
-def test_visitors_never_use_an_ai_key(monkeypatch):
-    paid = Assistant({"ANTHROPIC_API_KEY": "test-key-123"}, httpx.MockTransport(lambda r: 1 / 0))
-    app = create_app(pause=0, assistant=paid, settings=ONLINE)
-    assert browser(app).get("/api/state").json()["mode"] == "offline rules (not AI)"
+def test_all_visitors_together_share_one_ai_limit(tmp_path):
+    asked = []
+
+    def answer(request):
+        asked.append(request)
+        return httpx.Response(200, json={"choices": [{"message": {"content": '{"text": "ok"}'}}]})
+
+    env = {"OPENROUTER_API_KEY": "test-key-123", "OPENROUTER_MODEL": "test/model"}
+    ai = Assistant(env, httpx.MockTransport(answer), tmp_path / "none.json", limit=2)
+    app = create_app(pause=0, assistant=ai, settings=ONLINE)
+    one, two = browser(app), browser(app)
+    assert one.get("/api/state").json()["mode"].startswith("live AI")
+    assert [ai.explain("why?")[1] for _ in range(4)] == ["live AI"] * 2 + ["offline rules"] * 2
+    assert len(asked) == 2
+    for visitor in (one, two):
+        assert visitor.get("/api/state").json()["mode"] == "offline rules (not AI)"
+
+
+def test_online_always_has_an_ai_limit_and_local_use_has_none():
+    online = {"TRUSTNET_PASSWORD": PASSWORD}
+    assert Settings.read({}).ai_limit is None
+    assert Settings.read(online).ai_limit == 300
+    assert Settings.read({**online, "TRUSTNET_AI_LIMIT": "0"}).ai_limit == 0
+    with pytest.raises(ValueError, match="negative"):
+        Settings.read({**online, "TRUSTNET_AI_LIMIT": "-1"})
 
 
 def test_the_oldest_unused_world_is_stopped_to_make_room():

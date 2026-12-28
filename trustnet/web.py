@@ -193,8 +193,8 @@ def from_this_page(x_trustnet: str = Header(default="")) -> None:
 
 def create_app(pause: float = PAUSE_SECONDS, assistant: Assistant | None = None,
                settings: Settings = Settings()) -> FastAPI:
-    # Online, visitors must not be able to spend money on somebody's AI key.
-    assistant = Assistant(env={}) if settings.online else assistant or Assistant()
+    # One assistant for all visitors, so they share one limit on paid questions.
+    assistant = assistant or Assistant(limit=settings.ai_limit)
     visitors = Visitors(lambda: Session(pause, assistant))
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(settings.allowed_hosts))
