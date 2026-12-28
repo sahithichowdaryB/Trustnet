@@ -13,8 +13,8 @@ from trustnet.storage import Store
 HISTORY = "demo starting history"
 BUILDING_AGENT = "Building Agent"
 
-# The skill the Building agent looks for in each task. Only locks, which guard the
-# doors, has a second agent: scores decide who goes first, the other is the backup.
+# The skill the Building agent looks for in each task. Every task has two agents from
+# different owners: scores decide who works, and the other one inspects the result.
 TASK_SKILLS = {task: {"temperature" if task == "climate" else task} for task in TASKS}
 
 WORKER = ("propose_action", "review")
@@ -22,12 +22,16 @@ WORKER = ("propose_action", "review")
 # name, owner, skills, permissions, skill used in each past good job, past failures
 CAST = [
     (BUILDING_AGENT, "Harbor House", (), ("assign_work", "review"), (), 0),
-    ("EcoTemp", "EcoTemp Ltd", ("temperature",), WORKER, ("temperature",) * 4, 0),
-    ("NordAir", "NordAir GmbH", ("server_cooling",), WORKER, ("server_cooling",) * 3, 0),
-    ("Sentinel", "Sentinel Services", ("lights",), WORKER, ("lights",) * 3, 0),
+    ("EcoTemp", "EcoTemp Ltd", ("temperature", "server_cooling"), WORKER,
+     ("temperature",) * 4 + ("server_cooling",) * 2, 0),
+    ("NordAir", "NordAir GmbH", ("temperature", "server_cooling"), WORKER,
+     ("server_cooling",) * 3 + ("temperature",) * 2, 0),
+    ("Sentinel", "Sentinel Services", ("lights", "alarm"), WORKER,
+     ("lights",) * 3 + ("alarm",), 0),
     ("SafeWatch", "SafeWatch Security", ("locks",), WORKER, ("locks",) * 6, 1),
     ("LockBox", "LockBox Ltd", ("locks",), WORKER, ("locks",) * 5, 1),
-    ("Watchman", "Watchman Co", ("alarm",), WORKER, ("alarm",) * 2, 0),
+    ("Watchman", "Watchman Co", ("alarm", "lights"), WORKER,
+     ("alarm",) * 2 + ("lights",), 0),
 ]
 
 
@@ -83,6 +87,17 @@ class Worker:
 
     def report(self, offer: dict) -> str:
         return self._send("report", {"job": offer["job"], "claim": "the task is done"})
+
+    def inspect(self, request: str) -> str:
+        """Check another agent's work. Returns a signed verdict."""
+        body = receive(request, self.store, recipient=self.identity.agent_id).body
+        passed, reason = self.verdict(body["task"], body["readings"])
+        return self._send("inspection", {"job": body["job"], "task": body["task"],
+                                         "passed": passed, "reason": reason[:300]})
+
+    def verdict(self, task: str, readings: dict) -> tuple[bool, str]:
+        problems = unmet(task, readings)
+        return not problems, "; ".join(problems) or "everything is as it should be"
 
     def actions(self, task: str, readings: dict) -> list[dict]:
         """Only the changes that this one task needs."""

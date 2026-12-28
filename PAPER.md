@@ -12,7 +12,7 @@ Section numbers are from its HTML version 1.
 | §5.3, §6.7.1 A person in a conference room: keep lights, hold back lock and alarm, tell staff, secure the rest | The meeting-room story |
 | §6.7.3 No detected occupancy is not proof a room is empty | Unknown counts as occupied |
 | §6.7.3 An unconfirmed lock command is not a successful lock | Only sensors decide "done" |
-| §5.3, §6.8 Replan when reality differs | Another agent after a failure; replan if someone arrives |
+| §5.3, §6.8 Replan when reality differs | A second agent after a failure; replan if someone arrives |
 | §7.1 A malicious instruction hidden in a maintenance note | The note tests in `tests/test_ai.py` |
 | §7.2 Least privilege and allow-listed calls | Permissions, deny by default |
 | §7.2 Do not trust a message just because it is inside the network | Every message is checked |
@@ -26,7 +26,7 @@ plans; the dynamic-programming model (§6); cameras and energy meters; fallback 
 delays; cascading failures; privacy safeguards.
 
 ## Added here, not from the paper
-Reputation scores, review rules, the minimum score, Ed25519 signed identities and the
+Reputation scores, review rules, agents inspecting each other, the minimum score, Ed25519 signed identities and the
 attacks with defences off and on. A text search of the paper found no mention of
 reputation, minimum scores, signatures or agent identity.
 

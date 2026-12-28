@@ -32,7 +32,7 @@ def test_review_adds_a_quarter_times_the_weight(store, pair):
 
 def test_new_account_has_weight_zero(store, pair):
     boss, worker = pair
-    job = finished_job(store, worker, boss)
+    job = finished_job(store, boss, worker)
     assert add_review(store, worker, boss, job, False)[0]
     assert score(store, boss) == 50
 

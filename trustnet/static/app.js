@@ -234,8 +234,7 @@ function agentCard(agent) {
   fill.style.width = `${agent.score}%`;
   bar.append(fill);
   info.append(bar);
-  for (const skill of agent.skills)
-    {
+  for (const skill of agent.skills) {
     const label = `${skill.name.replace("_", " ")} ${skill.score}`;
     info.append(el("span", skill.proven ? `✔ ${label}` : label, skill.proven ? "skill proven" : "skill"));
   }
@@ -268,6 +267,7 @@ function drawDiscovery(discoveries) {
     }
     box.append(list);
     if (others.length) box.append(el("small", `Other skills: ${others.join(", ")}`));
+    if (found.inspection) box.append(el("p", `Inspected by ${found.inspection}`));
     parts.push(box);
   }
   $("discovery").replaceChildren(...(parts.length ? parts : [el("p", "Press GO to start a job.")]));

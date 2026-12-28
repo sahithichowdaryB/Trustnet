@@ -16,11 +16,12 @@ from pydantic import BaseModel, Field
 
 from trustnet.agents import BUILDING_AGENT, Worker, create_cast, replace_keys
 from trustnet.ai_client import Assistant
-from trustnet.attacks import ATTACKS, World
+from trustnet.attacks import ATTACKS
 from trustnet.building import ROOMS, Building
 from trustnet.network import Network
 from trustnet.reputation import score
 from trustnet.storage import Store
+from trustnet.world import World
 
 STATIC = Path(__file__).parent / "static"
 PAUSE_SECONDS = 0.7  # between steps, so people can follow on screen

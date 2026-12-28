@@ -5,10 +5,12 @@ Solo entry for the Dumroo Hackathon 2026, Problem 2 (Social Network for AI Agent
 
 A manager types "Prepare the building for tonight." AI agents from different
 companies find each other, prove who they are, do the work and earn reputation.
-Each has its own task: temperature, server cooling, lights, locks or alarm. Only
-locks has two agents, so scores decide who guards the doors.
+There are five tasks: temperature, server cooling, lights, locks and alarm. Two agents
+from different companies can do each one: scores decide who works, and the other
+inspects the result.
 They propose; fixed rules check; the manager approves locks and the alarm; the
-network reads the sensors itself to decide whether the work was done.
+network reads the sensors itself to decide whether the work was done. The sensors
+also check the inspector, so lying about somebody else's work costs score too.
 
 ## Run it on your own computer
 
@@ -63,21 +65,24 @@ press **GO!** Press Ctrl+C in the terminal to stop it.
 
 ## A three-minute tour
 
-1. **GO!** Agents are chosen; "Why they were chosen" gives the reasons.
+1. **GO!** Agents are chosen; "Why they were chosen" gives the reasons and says who
+   inspected the work.
 2. **Approve** the locks. The meeting room stays lit and unlocked: someone is inside.
 3. **Everyone goes home**, then approve twice: the last door, then the alarm.
 4. **New world**, **GO!**, then **STOP** while the approval is open. Nothing is locked.
-5. **New world**, then in the **Attack arena** press **Bad work**: SafeWatch loses
-   score on the right. **GO!** now asks you to approve LockBox.
+5. **New world**, then in the **Attack arena** press **Bad work**: LockBox inspects
+   SafeWatch's work and reports the open door. SafeWatch loses score on the right.
+   **GO!** now asks you to approve LockBox.
 6. Press **Impersonation** and **Fake reviews**. They run on your live agents, so
    attackers appear on the right. The terminal commands use separate copies.
-7. **Minimum score:** press **Bad work** twice. Neither locks agent has 60 left, so
+7. **Minimum score:** **New world**, then press **Bad work** twice. Neither locks agent has 60 left, so
    **GO!** locks nothing and hands the doors to you.
 
 ## Where AI is used
 
 Turning the request into a plan, reading a maintenance note, and explaining a
-choice. Nothing else. Every answer must match a strict schema and has no power of
+choice. Nothing else: what the working agents do is plain Python code, not AI. Every
+answer must match a strict schema and has no power of
 its own.
 
 Without a key the program runs on **offline rules, which are not AI**, and says so.
@@ -117,11 +122,12 @@ fake server only, and the repository has no recordings.
 |---|---|
 | `identity.py`, `messages.py` | Ed25519 keys; signed messages; forged, changed, old and replayed ones are rejected |
 | `rules.py` | Permissions, safety rules, approval, and what "done" means |
-| `discovery.py`, `reputation.py` | Choosing agents; scores, reviews, minimum score |
-| `network.py` | The job, step by step, with the global Stop |
+| `discovery.py`, `reputation.py` | Choosing agents and inspectors; scores, reviews, minimum score |
+| `network.py` | The job, step by step, with inspections and the global Stop |
 | `agents.py`, `building.py` | The fictional agents and the simulated building |
 | `ai_client.py` | Live, recorded and offline modes |
-| `attacks.py` | The attacks, live on the page |
+| `attacks.py` | The three attacks |
+| `world.py`, `replay.py` | Copies of the simulation and the cheating agent; recording an attack for the page |
 | `web.py`, `static/` | The page |
 | `storage.py`, `schemas.py` | SQLite storage and strict data shapes |
 

@@ -181,3 +181,19 @@ SDK, tested against a fake server only, and stopped tests from reading real keys
 I added my Claude key. Claude Haiku 5.5 planned a job and explained the choices in
 the running app. I also asked for a tidier layout; the AI moved "Why they were
 chosen" under the attack arena.
+
+## Agent inspection and trusted customers (28 Dec)
+
+I asked the AI (now Claude Opus 5.6) to score the project strictly against the judging
+table. Its main criticisms: four of the five tasks had only one possible agent, honest
+reviews never happened, and a fake customer could build up a score. I asked how to do
+better, it proposed four changes, and I asked for all of them:
+- a second agent for every task, by giving existing agents a second skill
+- agents that inspect each other's work (the AI's idea)
+- only jobs from trusted customers count
+- a tidier structure: attacks.py split into three files, and the long attempt function
+  in network.py split into steps
+
+The AI saw while designing it that inspections could have let a newcomer "prove" the
+locks skill without ever locking a door. Inspections therefore never prove a skill,
+with a test. Nine old tests expected the earlier rules and were changed to match.

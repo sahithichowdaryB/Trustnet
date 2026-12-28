@@ -14,13 +14,13 @@ from trustnet import reputation
 from trustnet.ai_client import Assistant
 from trustnet.agents import BUILDING_AGENT, TASK_SKILLS, Worker, create_cast
 from trustnet.building import ROOMS, Building
-from trustnet.discovery import discover
+from trustnet.discovery import choose_inspector, discover
 from trustnet.identity import Identity
 from trustnet.messages import Message, Rejected, create_message
 from trustnet.rules import (TASKS, Forbidden, check_safety, decide, fingerprint, in_task,
                             may_be_occupied, needs_approval, receive, unmet)
-from trustnet.schemas import Action, Proposal, Review
-from trustnet.storage import Store
+from trustnet.schemas import Action, Inspection, Proposal, Review
+from trustnet.storage import Profile, Store
 
 MAX_ATTEMPTS = 3
 
@@ -35,6 +35,18 @@ class TaskResult:
     status: str  # passed, already done, rejected by manager, handed to manager
     agent: str = ""
     attempts: int = 0
+
+
+@dataclass
+class Assignment:
+    """One attempt at one task by one agent."""
+
+    job: str
+    task: str
+    needed: set  # skills
+    agent: Profile
+    readings: dict  # what the agent was told
+    failed: set  # agents that already failed this task
 
 
 @dataclass
@@ -78,6 +90,7 @@ class Network:
         self.halted = threading.Event()  # the global Stop
         self.caution = set()  # rooms a note says are in use
         self.discoveries = {}  # task -> the last ranking and its reasons
+        self.verdicts = {}  # job -> reviews that count once the job is finished
         self.focus = None  # (agent id, room) of the latest action, for the page
 
     def checkpoint(self) -> None:
@@ -180,8 +193,14 @@ class Network:
             self.note("network", "tell the manager",
                       f"occupied or unknown: {', '.join(result.waiting)}. Kept lit, "
                       "comfortable and unlocked, and the alarm stays off")
-        self.store.finish_job(result.job)
+        self.close_job(result.job)
         return result
+
+    def close_job(self, job: str) -> None:
+        """Finish the job. Inspections now count as reviews, under the same review rules."""
+        self.store.finish_job(job)
+        for inspector, review in self.verdicts.pop(job, {}).items():
+            self.accept_review(inspector, review)
 
     def doors_not_secured(self, result: JobResult) -> bool:
         """The alarm is never armed on top of a failed or refused locking task."""
@@ -210,7 +229,7 @@ class Network:
             for candidate in found.ranking:
                 self.say(f"  discovery: {candidate.agent.label()}: {candidate.reason}")
 
-            outcome = self.attempt(job, task, chosen, readings, needed)
+            outcome = self.attempt(Assignment(job, task, needed, chosen, readings, failed))
             if outcome == "passed":
                 return TaskResult(task, "passed", chosen.label(), attempt)
             if outcome == "rejected":
@@ -232,89 +251,159 @@ class Network:
                       "reason": c.reason} for c in found.ranking + found.excluded],
         }
 
-    def attempt(self, job: str, task: str, chosen, readings: dict, needed: set) -> str:
+    def attempt(self, work: Assignment) -> str:
         """One agent tries once: passed, failed, rejected or changed."""
-        worker: Worker = self.workers.get(chosen.id)
         try:
-            if worker is None:
-                raise Rejected("the agent did not answer")
-            self.checkpoint()
-            offer = create_message(self.requester, chosen.id, "job_offer",
-                                   {"job": job, "task": task, "readings": readings})
-            reply, offered = worker.accept(offer)
-            self.expect(reply, chosen.id, "accept_job")
-            self.note(chosen.label(), f"accepted the {task} task", job)
-            self.checkpoint()
-            message = self.expect(worker.propose(offered), chosen.id, "propose_action")
-            proposal = Proposal.model_validate(message.body)
-            if proposal.job != job:
-                raise Rejected("the proposal is for another job")
+            proposal = self.get_proposal(work)
         except (Rejected, Forbidden, ValidationError) as error:
-            if self.store.agent(chosen.id).stopped:
+            if self.is_stopped(work.agent):
                 return "changed"  # the operator's choice, not the agent's failure
             reason = "wrong format" if isinstance(error, ValidationError) else str(error)
-            return self.fail(job, chosen, f"{task}: no usable proposal ({reason})")
+            return self.fail(work, f"no usable proposal ({reason})")
 
-        self.note(chosen.label(), "proposed: " + ", ".join(map(describe, proposal.actions)),
-                  proposal.reason)
-        # Judged on what the agent was told, so it is blamed only for its own choice.
-        for action in proposal.actions:
-            safe, why = check_safety(action, readings)
-            if not in_task(task, action):
-                safe, why = False, f"not part of the {task} task"
-            if not safe:
-                self.note("rules", f"blocked: {describe(action)}", why)
-                return self.fail(job, chosen, f"{task}: forbidden proposal ({why})")
+        problem = self.rule_broken(work, proposal)
+        if problem:
+            return self.fail(work, f"forbidden proposal ({problem})")
 
         approved = None
-        sensitive = [a for a in proposal.actions if needs_approval(a)]
+        sensitive = [action for action in proposal.actions if needs_approval(action)]
         if sensitive:
-            self.checkpoint()
-            if not self.approve(chosen.label(), [describe(a) for a in sensitive]):
-                self.checkpoint()  # a Stop also ends a waiting approval
-                self.note("manager", "rejected the proposal", "nothing was changed")
+            if not self.manager_approves(work.agent, sensitive):
                 return "rejected"
-            approved = fingerprint(chosen.id, proposal)
+            approved = fingerprint(work.agent.id, proposal)
             self.note("manager", "approved this exact proposal", approved[:12])
 
-        done = []
+        self.carry_out(work.agent, proposal, approved)
+        if self.is_stopped(work.agent):
+            return "changed"  # no reputation either way; another agent takes over
+        return self.judge(work)
+
+    def is_stopped(self, agent: Profile) -> bool:
+        return self.store.agent(agent.id).stopped
+
+    def get_proposal(self, work: Assignment) -> Proposal:
+        """Signed job offer, signed acceptance, signed proposal."""
+        worker = self.workers.get(work.agent.id)
+        if worker is None:
+            raise Rejected("the agent did not answer")
+        self.checkpoint()
+        offer = create_message(self.requester, work.agent.id, "job_offer",
+                               {"job": work.job, "task": work.task, "readings": work.readings})
+        reply, offered = worker.accept(offer)
+        self.expect(reply, work.agent.id, "accept_job")
+        self.note(work.agent.label(), f"accepted the {work.task} task", work.job)
+        self.checkpoint()
+        message = self.expect(worker.propose(offered), work.agent.id, "propose_action")
+        proposal = Proposal.model_validate(message.body)
+        if proposal.job != work.job:
+            raise Rejected("the proposal is for another job")
+        self.note(work.agent.label(),
+                  "proposed: " + ", ".join(map(describe, proposal.actions)), proposal.reason)
+        return proposal
+
+    def rule_broken(self, work: Assignment, proposal: Proposal) -> str | None:
+        """Judged on what the agent was told, so it is blamed only for its own choice."""
+        for action in proposal.actions:
+            safe, why = check_safety(action, work.readings)
+            if not in_task(work.task, action):
+                safe, why = False, f"not part of the {work.task} task"
+            if not safe:
+                self.note("rules", f"blocked: {describe(action)}", why)
+                return why
+        return None
+
+    def manager_approves(self, agent: Profile, sensitive: list) -> bool:
+        self.checkpoint()
+        if self.approve(agent.label(), [describe(action) for action in sensitive]):
+            return True
+        self.checkpoint()  # a Stop also ends a waiting approval
+        self.note("manager", "rejected the proposal", "nothing was changed")
+        return False
+
+    def carry_out(self, agent: Profile, proposal: Proposal, approved: str | None) -> None:
+        """Every action is checked again, against the sensors as they are now."""
         for action in proposal.actions:
             self.checkpoint()
-            if self.store.agent(chosen.id).stopped:
+            if self.is_stopped(agent):
                 self.note("operator", "stopped the agent", "its remaining actions are dropped")
-                break
-            allowed, why = decide(chosen.id, proposal, action,
-                                  self.readings(), approved)
+                return
+            allowed, why = decide(agent.id, proposal, action, self.readings(), approved)
             self.note("rules", f"{'allowed' if allowed else 'blocked'}: {describe(action)}", why)
             if allowed:
-                self.focus = (chosen.id, action.room or "lobby")
+                self.focus = (agent.id, action.room or "lobby")
                 self.building.apply(action)
-                done.append(action)
 
-        if self.store.agent(chosen.id).stopped:
-            return "changed"  # no reputation either way; another agent takes over
-
+    def judge(self, work: Assignment) -> str:
+        """The agent reports, the sensors decide, and another agent inspects."""
+        agent, task = work.agent, work.task
         self.checkpoint()
         try:
-            claim = self.expect(worker.report(offered), chosen.id, "report").body.get("claim")
+            report = self.workers[agent.id].report({"job": work.job, "task": task})
+            claim = self.expect(report, agent.id, "report").body.get("claim")
         except (Rejected, Forbidden):
             claim = None
-        self.note(chosen.label(), "reported", str(claim)[:200])
+        self.note(agent.label(), "reported", str(claim)[:200])
         problems = self.verify(task, claim)
 
         self.checkpoint()
         now = self.readings()
-        if problems and any(now["rooms"][r]["occupied"] != readings["rooms"][r]["occupied"]
+        if problems and any(now["rooms"][r]["occupied"] != work.readings["rooms"][r]["occupied"]
                             for r in ROOMS):
             self.note("network", "plan again", "someone arrived or left during the task")
             return "changed"
         if problems:
-            return self.fail(job, chosen, f"{task}: sensors say " + "; ".join(problems))
-        self.store.add_participant(job, chosen.id)
-        reputation.record_work(self.store, chosen.id, True, f"{task}: confirmed by sensors",
-                               needed & chosen.skills, job)
-        self.say(f"  PASSED: {task}, confirmed by the sensors")
-        return "passed"
+            self.fail(work, "sensors say " + "; ".join(problems))
+        else:
+            self.store.add_participant(work.job, agent.id)
+            reputation.record_work(self.store, agent.id, True, f"{task}: confirmed by sensors",
+                                   work.needed & agent.skills, work.job)
+            self.say(f"  PASSED: {task}, confirmed by the sensors")
+        self.inspect(work, passed=not problems)
+        return "failed" if problems else "passed"
+
+    def inspect(self, work: Assignment, passed: bool) -> None:
+        """An agent from another owner checks the work, and is itself checked.
+
+        The sensors keep the last word: a wrong inspection costs the inspector points
+        and says nothing about the worker.
+        """
+        inspector = choose_inspector(self.store, work.agent, self.requester.agent_id,
+                                     work.needed, work.failed)
+        if inspector is None or inspector.id not in self.workers:
+            self.note("network", f"{work.task}: no inspection", "no independent agent is left")
+            return
+        self.checkpoint()
+        self.focus = (inspector.id, self.focus[1] if self.focus else "lobby")
+        readings = self.readings()
+        request = create_message(self.requester, inspector.id, "inspection_request", {
+            "job": work.job, "task": work.task, "worker": work.agent.id, "readings": readings})
+        try:
+            answer = self.expect(self.workers[inspector.id].inspect(request),
+                                 inspector.id, "inspection")
+            found = Inspection.model_validate(answer.body)
+            if (found.job, found.task) != (work.job, work.task):
+                raise Rejected("the inspection is for other work")
+        except (Rejected, Forbidden, ValidationError):
+            self.note("network", f"{work.task}: no inspection",
+                      f"no usable answer from {inspector.name}")
+            return
+        self.note(inspector.label(), f"inspected {work.agent.name}'s {work.task} work",
+                  f"{'good' if found.passed else 'bad'}: {found.reason}")
+        self.store.add_participant(work.job, inspector.id)
+        truth = not unmet(work.task, readings)
+        correct = found.passed == truth
+        reputation.record_inspection(
+            self.store, inspector.id, correct,
+            f"{work.task} inspection {'agrees with' if correct else 'contradicts'} the sensors",
+            work.needed, work.job)
+        if correct and truth == passed:
+            # One review per inspector and job, so the first one is kept.
+            self.verdicts.setdefault(work.job, {}).setdefault(inspector.id, Review(
+                job=work.job, subject=work.agent.id, positive=passed))
+        shown = f"{inspector.name}: {'good work' if found.passed else 'bad work'}" + (
+            "" if correct else " (wrong, the sensors disagree)")
+        if work.task in self.discoveries:
+            self.discoveries[work.task] = {**self.discoveries[work.task], "inspection": shown}
 
     def expect(self, raw: str, sender: str, type: str) -> Message:
         message = self.deliver(raw)
@@ -322,9 +411,10 @@ class Network:
             raise Rejected(f"expected '{type}' from the chosen agent")
         return message
 
-    def fail(self, job: str, chosen, reason: str) -> str:
-        self.store.add_participant(job, chosen.id)
-        reputation.record_work(self.store, chosen.id, False, reason[:300], job=job)
+    def fail(self, work: Assignment, reason: str) -> str:
+        reason = f"{work.task}: {reason}"
+        self.store.add_participant(work.job, work.agent.id)
+        reputation.record_work(self.store, work.agent.id, False, reason[:300], job=work.job)
         self.say(f"  FAILED: {reason}")
         return "failed"
 

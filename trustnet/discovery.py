@@ -97,3 +97,18 @@ def explain(ordered: list, place: int, total: int) -> str:
     if this.score < above.score:
         return f"{facts}: same skill match as {above.agent.name}, lower score"
     return f"{facts}: tied with {above.agent.name}, order decided by agent id"
+
+
+def choose_inspector(store: Store, worker: Profile, requester_id: str, needed: set,
+                     already_failed=frozenset()) -> Profile | None:
+    """The best independent agent to check this work, or None.
+
+    It must have proven the same skill. There is no minimum score: inspecting touches
+    nothing, and it is how an agent with a low score can earn its way back.
+    """
+    owners = {plain(worker.owner), plain(store.agent(requester_id).owner)}
+    fit = [agent for agent in store.agents()
+           if agent.id not in already_failed and not agent.stopped
+           and plain(agent.owner) not in owners and "review" in agent.permissions
+           and needed <= store.proven_skills(agent.id)]
+    return max(fit, key=lambda a: (score(store, a.id, needed), a.id), default=None)
