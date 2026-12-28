@@ -1,16 +1,19 @@
 """The web page. Run `python -m trustnet.web` and open http://127.0.0.1:8000
 
 It only ever uses the protected Network. Attacks run on the live world, so scores,
-attackers and the log stay; the building goes back to the evening start. 
+attackers and the log stay; the building goes back to the evening start.
+
+Every browser has its own world. DEPLOY.md explains how to run the page online.
 """
 
 import threading
 from dataclasses import asdict
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import Depends, FastAPI, Header, HTTPException
+from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -21,9 +24,11 @@ from trustnet.building import ROOMS, Building
 from trustnet.network import Network
 from trustnet.reputation import score
 from trustnet.storage import Store
+from trustnet.visitors import Settings, Visitors, password_is_right
 from trustnet.world import World
 
 STATIC = Path(__file__).parent / "static"
+COOKIE = "trustnet_visitor"
 PAUSE_SECONDS = 0.7  # between steps, so people can follow on screen
 
 
@@ -186,51 +191,68 @@ def from_this_page(x_trustnet: str = Header(default="")) -> None:
         raise HTTPException(403, "only the Trustnet page may do this")
 
 
-def create_app(pause: float = PAUSE_SECONDS, assistant: Assistant | None = None) -> FastAPI:
-    assistant = assistant or Assistant()
+def create_app(pause: float = PAUSE_SECONDS, assistant: Assistant | None = None,
+               settings: Settings = Settings()) -> FastAPI:
+    # Online, visitors must not be able to spend money on somebody's AI key.
+    assistant = Assistant(env={}) if settings.online else assistant or Assistant()
+    visitors = Visitors(lambda: Session(pause, assistant))
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost"])
-    app.state.session = Session(pause, assistant)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(settings.allowed_hosts))
 
     @app.middleware("http")
-    async def headers(request, call_next):
+    async def guard(request, call_next):
+        if request.url.path == "/health":  # the host's check knows no name or password
+            return PlainTextResponse("ok")
+        if settings.online and not password_is_right(
+                request.headers.get("Authorization", ""), settings.password):
+            return PlainTextResponse("password needed", 401, {
+                "WWW-Authenticate": 'Basic realm="Trustnet", charset="UTF-8"'})
         response = await call_next(request)
         response.headers["Content-Security-Policy"] = "default-src 'self'"
         response.headers["Cache-Control"] = "no-store"
         return response
 
-    def session() -> Session:
-        return app.state.session
+    def remember(response: Response, visitor: str) -> None:
+        response.set_cookie(COOKIE, visitor, httponly=True, samesite="strict",
+                            secure=settings.online)
+
+    def my_world(request: Request, response: Response) -> Session:
+        visitor, world = visitors.find(request.cookies.get(COOKIE))
+        remember(response, visitor)
+        return world
+
+    Mine = Annotated[Session, Depends(my_world)]
 
     post = {"dependencies": [Depends(from_this_page)]}
 
     @app.get("/")
-    def page():
-        return FileResponse(STATIC / "index.html")
+    def page(request: Request):
+        response = FileResponse(STATIC / "index.html")
+        remember(response, visitors.find(request.cookies.get(COOKIE))[0])
+        return response
 
     @app.get("/api/state")
-    def state():
-        return session().state()
+    def state(current: Mine):
+        return current.state()
 
     @app.post("/api/job", **post)
-    def job(body: Goal):
-        session().start(body.goal)
+    def job(body: Goal, current: Mine):
+        current.start(body.goal)
         return {"ok": True}
 
     @app.post("/api/approve", **post)
-    def approve(body: Answer):
-        if not session().decide(body.number, body.approve):
+    def approve(body: Answer, current: Mine):
+        if not current.decide(body.number, body.approve):
             raise HTTPException(409, "that request is no longer open")
         return {"ok": True}
 
     @app.post("/api/stop", **post)
-    def stop():
-        session().stop()
+    def stop(current: Mine):
+        current.stop()
         return {"ok": True}
 
     @app.post("/api/resume", **post)
-    def resume():
-        current = session()
+    def resume(current: Mine):
         if current.running:
             raise HTTPException(409, "the job is still stopping")
         current.network.halted.clear()
@@ -239,8 +261,7 @@ def create_app(pause: float = PAUSE_SECONDS, assistant: Assistant | None = None)
         return {"ok": True}
 
     @app.post("/api/agent/{agent_id}/stop", **post)
-    def stop_agent(agent_id: str, body: Stopped):
-        current = session()
+    def stop_agent(agent_id: str, body: Stopped, current: Mine):
         agent = current.store.agent(agent_id)
         if not agent:
             raise HTTPException(404, "no such agent")
@@ -250,17 +271,15 @@ def create_app(pause: float = PAUSE_SECONDS, assistant: Assistant | None = None)
         return {"ok": True}
 
     @app.post("/api/agent/{agent_id}/replace-key", **post)
-    def new_key(agent_id: str):
-        current = session()
+    def new_key(agent_id: str, current: Mine):
         if agent_id not in current.owners:
             raise HTTPException(404, "this agent has no owner key here")
         replace_keys(current.store, current.owners[agent_id], current.keys[agent_id])
         return {"ok": True}
 
     @app.post("/api/leave", **post)
-    def leave():
+    def leave(current: Mine):
         """Simulate everyone leaving, then finish the job."""
-        current = session()
         if current.running or current.network.halted.is_set():
             raise HTTPException(409, "wait until the job has paused, and release Stop")
         for room in ROOMS:
@@ -271,25 +290,26 @@ def create_app(pause: float = PAUSE_SECONDS, assistant: Assistant | None = None)
         return {"ok": True}
 
     @app.post("/api/note", **post)
-    def note(body: Note):
-        current = session()
+    def note(body: Note, current: Mine):
         if current.running:
             raise HTTPException(409, "wait until the job has paused")
         return current.network.read_note(body.text)
 
     @app.post("/api/attack/{name}", **post)
-    def attack(name: str):
+    def attack(name: str, current: Mine):
         if name not in ATTACKS:
             raise HTTPException(404, "no such attack")
         title, run = ATTACKS[name]
-        return {"title": title, "run": asdict(session().attack(run))}
+        return {"title": title, "run": asdict(current.attack(run))}
 
     @app.post("/api/reset", **post)
-    def reset():
-        session().stop()
-        if session().thread:
-            session().thread.join(timeout=5)
-        app.state.session = Session(pause, assistant)
+    def reset(request: Request, response: Response):
+        visitor, old = visitors.find(request.cookies.get(COOKIE))
+        old.stop()
+        if old.thread:
+            old.thread.join(timeout=5)
+        visitors.renew(visitor)
+        remember(response, visitor)
         return {"ok": True}
 
     app.mount("/static", StaticFiles(directory=STATIC), name="static")
@@ -299,7 +319,12 @@ def create_app(pause: float = PAUSE_SECONDS, assistant: Assistant | None = None)
 def main() -> None:
     import uvicorn
 
-    uvicorn.run(create_app(), host="127.0.0.1", port=8000, log_level="warning")
+    try:
+        settings = Settings.read()
+    except ValueError as problem:
+        raise SystemExit(f"Not started: {problem}")
+    uvicorn.run(create_app(settings=settings), host=settings.host, port=settings.port,
+                log_level="warning")
 
 
 if __name__ == "__main__":

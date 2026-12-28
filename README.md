@@ -129,8 +129,10 @@ fake server only, and the repository has no recordings.
 | `attacks.py` | The three attacks |
 | `world.py`, `replay.py` | Copies of the simulation and the cheating agent; recording an attack for the page |
 | `web.py`, `static/` | The page |
+| `visitors.py` | Online only: password, settings; one world per browser |
 | `storage.py`, `schemas.py` | SQLite storage and strict data shapes |
 
 [Trustnet-one-page.pdf](Trustnet-one-page.pdf) is the one-page submission.
 [DESIGN.md](DESIGN.md) has more detail. [PAPER.md](PAPER.md) says what
 came from the research paper, and [AI_LOG.md](AI_LOG.md) is the full AI log.
+[DEPLOY.md](DEPLOY.md) explains how to put the page online with AWS.

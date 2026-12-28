@@ -1,0 +1,18 @@
+# The page plus Caddy, which gets the HTTPS certificate by itself. See DEPLOY.md.
+# SITE and TRUSTNET_PASSWORD come from a file named .env, which Git ignores.
+services:
+  web:
+    build: .
+    restart: unless-stopped
+    environment:
+      TRUSTNET_PASSWORD: ${TRUSTNET_PASSWORD:?put it in .env}
+      TRUSTNET_ALLOWED_HOSTS: ${SITE:?put it in .env}
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    command: caddy reverse-proxy --from ${SITE} --to web:8000
+    ports: ["80:80", "443:443"]
+    volumes: ["caddy:/data"]
+    depends_on: [web]
+volumes:
+  caddy:
